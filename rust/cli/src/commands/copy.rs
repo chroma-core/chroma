@@ -1,5 +1,4 @@
-// Changed by VecturaDB contributors for the VecturaDB branding.
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
+// Changed from the original Chroma file; see the git history for the changes and their authors.
 use crate::commands::browse::BrowseError;
 use crate::commands::db::get_db_name;
 use crate::commands::install::InstallError;

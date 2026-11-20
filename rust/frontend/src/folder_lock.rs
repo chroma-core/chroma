@@ -1,4 +1,3 @@
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 //! The lock of a data folder of the single node: one program at a time uses a data folder, a server, an embedded client
 //! (the Python bindings) or vacuum. Two programs on one folder keep two indexes in memory that write the same files and
 //! the same positions in SQLite, which loses records from search or leaves a collection that no longer opens.

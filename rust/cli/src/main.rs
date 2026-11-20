@@ -1,5 +1,4 @@
-// Changed by VecturaDB contributors: jemalloc as the global allocator, with its background thread on Linux.
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
+// Changed from the original Chroma file; see the git history for the changes and their authors.
 #![windows_subsystem = "console"]
 
 use chroma_cli::chroma_cli;

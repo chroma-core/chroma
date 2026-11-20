@@ -1,5 +1,4 @@
 # Changed from the original Chroma file; see the git history for the changes and their authors.
-# Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 from typing import (
     Optional,
     Set,
