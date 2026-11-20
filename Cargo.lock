@@ -4596,7 +4596,7 @@ dependencies = [
 [[package]]
 name = "hnswlib"
 version = "0.8.2"
-source = "git+https://github.com/VecturaDB/hnswlib.git?rev=66178a7#66178a75b1bea079323407f5a930e2af06da3c10"
+source = "git+https://github.com/chroma-core/hnswlib.git?rev=1cda92c3c692b93dd6f9a4350366e3e6353d8d27#1cda92c3c692b93dd6f9a4350366e3e6353d8d27"
 dependencies = [
  "cc",
  "thiserror 1.0.69",
