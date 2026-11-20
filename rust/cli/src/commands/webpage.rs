@@ -1,5 +1,3 @@
-// Changed by VecturaDB contributors for the VecturaDB branding.
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 use crate::utils::CliError;
 use thiserror::Error;
 
@@ -10,13 +8,15 @@ pub enum WebPageError {
 }
 
 pub enum WebPageCommand {
+    Discord,
     Docs,
 }
 
 impl WebPageCommand {
     fn url(&self) -> &'static str {
         match self {
-            WebPageCommand::Docs => "https://vecturadb.org",
+            WebPageCommand::Discord => "https://discord.gg/MMeYNTmh3x",
+            WebPageCommand::Docs => "https://docs.trychroma.com",
         }
     }
 }

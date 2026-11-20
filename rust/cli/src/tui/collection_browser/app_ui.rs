@@ -1,5 +1,3 @@
-// Changed by VecturaDB contributors for the VecturaDB branding.
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 use crate::tui::collection_browser::app_state::{AppState, ExpandContext};
 use crate::tui::collection_browser::query_editor::{Mode, QueryEditor, QueryEditorState};
 use crate::tui::collection_browser::table::{AppTable, CurrentCell};
@@ -163,7 +161,7 @@ impl AppUI {
     // ======= Main Screen ========
 
     fn main_title(&self, app_state: &AppState, max_visible_rows: usize) -> String {
-        let title = format!(" Browsing Collection: {}", app_state.collection_name);
+        let title = format!(" Browsing Chroma Collection: {}", app_state.collection_name);
 
         if app_state.records.is_empty() {
             return title;

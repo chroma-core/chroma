@@ -63,7 +63,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 uuid = { workspace = true }
 
 [[bin]]
-name = "vecturadb"
+name = "chroma"
 path = "src/main.rs"
 
 [[bin]]

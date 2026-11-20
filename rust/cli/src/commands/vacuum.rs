@@ -33,16 +33,16 @@ use tokio::time::timeout;
 pub enum VacuumError {
     #[error("Path {0} does not exist")]
     PathDoesNotExist(String),
-    #[error("Failed to get size of of your VecturaDB directory")]
+    #[error("Failed to get size of of your Chroma directory")]
     DirSizeFailed,
-    #[error("Not a VecturaDB path: {0}")]
+    #[error("Not a Chroma path: {0}")]
     NotAChromaPath(String),
-    #[error("Cannot find Sqlite config for VecturaDB")]
+    #[error("Cannot find Sqlite config for Chroma")]
     SqliteConfigNotFound,
-    #[error("Failed to vacuum VecturaDB")]
+    #[error("Failed to vacuum Chroma")]
     VacuumFailed,
     #[error(
-        "The data folder {folder} is in use by another VecturaDB program, a server or an embedded client, after \
+        "The data folder {folder} is in use by another Chroma program, a server or an embedded client, after \
          {waited} s of wait: stop it, then run vacuum again"
     )]
     FolderInUse { folder: String, waited: u64 },
@@ -52,7 +52,7 @@ pub enum VacuumError {
 
 #[derive(Parser, Debug)]
 pub struct VacuumArgs {
-    #[clap(long, help = "The path of your VecturaDB database")]
+    #[clap(long, help = "The path of your Chroma DB")]
     path: Option<String>,
     #[clap(long, default_value_t = false, help = "Skip vacuum confirmation")]
     force: bool,
@@ -233,7 +233,7 @@ fn hold_folder(folder: &str, term: &mut SystemTerminal) -> Result<FolderLock, Va
     let held = match lock_folder(Path::new(folder), Duration::ZERO) {
         Err(FolderLockError::InUse { .. }) => {
             term.println(&format!(
-                "The data folder {folder} is in use by another VecturaDB program: waiting up to {} s for it",
+                "The data folder {folder} is in use by another Chroma program: waiting up to {} s for it",
                 FOLDER_WAIT.as_secs()
             ));
             lock_folder(Path::new(folder), FOLDER_WAIT)
@@ -297,7 +297,7 @@ pub fn vacuum(args: VacuumArgs) -> Result<(), CliError> {
         None => return Err(VacuumError::SqliteConfigNotFound.into()),
     };
 
-    let runtime = tokio::runtime::Runtime::new().expect("Failed to start VecturaDB");
+    let runtime = tokio::runtime::Runtime::new().expect("Failed to start Chroma");
 
     let res = if let Some(secs) = args.timeout {
         runtime.block_on(async {

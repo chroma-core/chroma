@@ -1,5 +1,3 @@
-// Changed by VecturaDB contributors for the VecturaDB branding.
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 use crate::commands::db::get_db_name;
 use crate::commands::install::InstallError;
 use crate::config_store::{ConfigStore, FileConfigStore};
@@ -18,7 +16,7 @@ pub struct BrowseArgs {
     collection_name: String,
     #[clap(long = "db", help = "The Chroma Cloud DB name with your collection")]
     db_name: Option<String>,
-    #[clap(long, help = "Find this collection on a local VecturaDB server")]
+    #[clap(long, help = "Find this collection on a local Chroma server")]
     local: bool,
     #[clap(long, help = "Dark or Light theme for the collection browser")]
     theme: Option<Theme>,

@@ -92,7 +92,7 @@ pub struct CopyArgs {
     #[clap(
         long = "from-local",
         conflicts_with_all = ["from_cloud", "to_local"],
-        help = "Copy from a local VecturaDB server"
+        help = "Copy from a local Chroma server"
     )]
     from_local: bool,
     #[clap(long = "from-cloud", conflicts_with_all = ["to_cloud", "from_local"], help = "Copy from Chroma Cloud")]
@@ -100,16 +100,16 @@ pub struct CopyArgs {
     #[clap(
         long = "to-local",
         conflicts_with = "to_cloud",
-        help = "Copy to a local VecturaDB server"
+        help = "Copy to a local Chroma server"
     )]
     to_local: bool,
     #[clap(long = "to-cloud", help = "Copy to Chroma Cloud")]
     to_cloud: bool,
     #[clap(long = "db", help = "Chroma Cloud DB with the collections to copy")]
     db: Option<String>,
-    #[clap(long = "host", conflicts_with_all = ["path"], help = "Local VecturaDB server host")]
+    #[clap(long = "host", conflicts_with_all = ["path"], help = "Local Chroma server host")]
     host: Option<String>,
-    #[clap(long = "path", help = "Data path for your local VecturaDB server")]
+    #[clap(long = "path", help = "Data path for your local Chroma server")]
     path: Option<String>,
     #[clap(
         long = "batch",

@@ -22,7 +22,7 @@ pub enum RunError {
     ConfigFileNotFound(String),
     #[error("Address {0}:{1} is not available")]
     AddressUnavailable(String, u16),
-    #[error("Failed to start a VecturaDB server")]
+    #[error("Failed to start a Chroma server")]
     ServerStartFailed,
 }
 
@@ -31,14 +31,14 @@ pub struct RunArgs {
     #[clap(
         index = 1,
         conflicts_with_all = &["path", "host", "port"],
-        help = "The path to the VecturaDB config file"
+        help = "The path to the Chroma config file"
     )]
     config_path: Option<String>,
 
     #[clap(
         long,
         conflicts_with = "config_path",
-        help = "The persistence path to your VecturaDB database"
+        help = "The persistence path to your Chroma DB"
     )]
     path: Option<String>,
 
@@ -96,8 +96,7 @@ fn override_default_config_with_args(args: RunArgs) -> Result<FrontendServerConf
     Ok(config)
 }
 
-/// The `server` block of `/api/v2/pre-flight-checks`: what VecturaDB has beyond the single node of Chroma. The
-/// release sets the version of this crate to the tag's (.github/workflows/ci.yml, "CLI version from the release tag").
+/// The `server` block of `/api/v2/pre-flight-checks`: what this server has beyond the single node of Chroma 1.5.9.
 /// spann when the server gives SPANN to the collections that ask for it: its local executor has the option on, and the
 /// server always has a data path. conditional_transactions when the server takes them: enable_transactions on.
 pub(crate) fn server_info(config: &FrontendServerConfig) -> ServerInfo {
@@ -136,14 +135,21 @@ fn display_run_message(config: &FrontendServerConfig, term: &mut dyn Terminal) {
 
     term.println(&format!("Saving data to: {}", config.persist_path.bold()));
     term.println(&format!(
-        "Connect to VecturaDB at: {}",
+        "Connect to Chroma at: {}",
         format!("http://localhost:{}", config.port)
             .underline()
             .blue()
     ));
     term.println(&format!(
         "Getting started guide: {}",
-        "https://vecturadb.org\n".underline().blue()
+        "https://docs.trychroma.com/docs/overview/getting-started\n"
+            .underline()
+            .blue()
+    ));
+    term.println(&format!(
+        "☁️ To deploy your DB - try Chroma Cloud!\n- Sign up: {}\n- Copy your data to Cloud: {}\n",
+        "https://trychroma.com/signup".underline().blue(),
+        "chroma copy --to-cloud --all".yellow()
     ));
 }
 
@@ -244,7 +250,7 @@ mod tests {
         display_run_message(&config, &mut term);
 
         let output = term.output.join("\n");
-        assert!(output.contains("Connect to VecturaDB at"));
+        assert!(output.contains("Connect to Chroma at"));
         assert!(output.contains("Saving data to"));
     }
 }

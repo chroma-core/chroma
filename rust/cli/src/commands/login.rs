@@ -1,5 +1,3 @@
-// Changed by VecturaDB contributors for the VecturaDB branding.
-// Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 use crate::client::dashboard_client::{DashboardClient, DashboardClientError, Team};
 use crate::commands::db::DbError;
 use crate::commands::login::LoginError::BrowserAuthFailed;
@@ -66,16 +64,16 @@ fn login_success_message(team_name: &str, profile_name: &str, config_dir: &str) 
 fn set_profile_message(profile_name: &str) -> String {
     format!(
         "To set this profile as the current profile: {} {}",
-        "vecturadb profile use".yellow(),
+        "chroma profile use".yellow(),
         profile_name.yellow(),
     )
 }
 
 fn next_steps_message() -> String {
     format!(
-        "Try this next:\n   Copy your collections out of Chroma Cloud\n    {}\n\nFor a full list of commands:\n   {}",
-        "vecturadb copy --from-cloud --to-local --all".yellow(),
-        "vecturadb --help".yellow()
+        "Try this next:\n   Create a database\n    {}\n\nFor a full list of commands:\n   {}",
+        "chroma db create <db_name>".yellow(),
+        "chroma --help".yellow()
     )
 }
 
