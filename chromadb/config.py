@@ -232,8 +232,7 @@ class Settings(BaseSettings):  # type: ignore
     # Required for backwards compatibility
     chroma_telemetry_impl: str = chroma_product_telemetry_impl
 
-    # Off by default in VecturaDB: PostHog sends nothing unless ANONYMIZED_TELEMETRY=TRUE.
-    anonymized_telemetry: bool = False
+    anonymized_telemetry: bool = True
 
     chroma_otel_collection_endpoint: Optional[str] = ""
     chroma_otel_service_name: Optional[str] = "chromadb"
