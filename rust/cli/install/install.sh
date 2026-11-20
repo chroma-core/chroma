@@ -1,38 +1,31 @@
 #!/usr/bin/env bash
-# Changed from the original Chroma file; see the git history for the changes and their authors.
-# Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 set -e
 
 # ----------------------------------------------
-# VecturaDB CLI Installer Script
+# Chroma CLI Installer Script
 # Usage:
-#   curl -sSL https://raw.githubusercontent.com/VecturaDB/VecturaDB/main/rust/cli/install/install.sh | bash
-# The command is vecturadb. To have it also as chroma, run the script with VECTURADB_CHROMA_ALIAS=1:
-#   curl -sSL https://raw.githubusercontent.com/VecturaDB/VecturaDB/main/rust/cli/install/install.sh | VECTURADB_CHROMA_ALIAS=1 bash
+#   curl -sSL https://raw.githubusercontent.com/chroma-core/chroma/main/rust/cli/install/install.sh | bash
 # ----------------------------------------------
-REPO="VecturaDB/VecturaDB"
+REPO="chroma-core/chroma"
+RELEASE="cli-1.4.4"
 
 OS=$(uname -s)
 ARCH=$(uname -m)
-PLATFORM=""
+ASSET=""
 
 case "$OS" in
   Linux*)
-    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
-      PLATFORM="linux-aarch64"
-    else
-      PLATFORM="linux-x86_64"
-    fi
+    ASSET="chroma-linux"
     ;;
   Darwin*)
     if [ "$ARCH" = "arm64" ]; then
-      PLATFORM="macos-arm64"
+      ASSET="chroma-macos-arm64"
     else
-      PLATFORM="macos-x64"
+      ASSET="chroma-macos-intel"
     fi
     ;;
   MINGW*|MSYS*|CYGWIN*)
-    PLATFORM="windows-x64.exe"
+    ASSET="chroma-windows.exe"
     ;;
   *)
     echo "Unsupported OS: $OS"
@@ -40,40 +33,18 @@ case "$OS" in
     ;;
 esac
 
-RELEASE=$(curl -sSL "https://api.github.com/repos/${REPO}/releases?per_page=1")
-TAG=$(echo "$RELEASE" | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')
-if [ -z "$TAG" ]; then
-  echo "No release found in ${REPO}"
-  exit 1
-fi
-ASSET="vecturadb-${PLATFORM}"
-# Older releases have the binary as chroma-<platform>: then the script also installs it as chroma, the name those
-# releases document.
-if ! echo "$RELEASE" | grep -q "\"name\": *\"${ASSET}\""; then
-  ASSET="chroma-${PLATFORM}"
-  VECTURADB_CHROMA_ALIAS=1
-fi
-DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${RELEASE}/${ASSET}"
 echo "Downloading ${ASSET} from ${DOWNLOAD_URL}..."
-curl -L "$DOWNLOAD_URL" -o vecturadb
+curl -L "$DOWNLOAD_URL" -o chroma
 
-chmod +x vecturadb
+chmod +x chroma
 
 if [ -w /usr/local/bin ]; then
-  BIN_DIR=/usr/local/bin
+  sudo mv chroma /usr/local/bin/chroma
 else
-  BIN_DIR="$HOME/.local/bin"
-  mkdir -p "$BIN_DIR"
-fi
-mv vecturadb "$BIN_DIR/vecturadb"
-if [ "${VECTURADB_CHROMA_ALIAS:-}" = "1" ]; then
-  ln -sf vecturadb "$BIN_DIR/chroma"
-  echo "Installed $BIN_DIR/vecturadb, also as $BIN_DIR/chroma"
-else
-  echo "Installed $BIN_DIR/vecturadb"
-fi
+  mkdir -p "$HOME/.local/bin"
+  mv chroma "$HOME/.local/bin/chroma"
 
-if [ "$BIN_DIR" = "$HOME/.local/bin" ]; then
   case ":$PATH:" in
     *:"$HOME/.local/bin":*)
       ;;

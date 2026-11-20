@@ -1,11 +1,10 @@
-# Changed by VecturaDB contributors for the VecturaDB branding.
-# Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
+# Changed from the original Chroma file; see the git history for the changes and their authors.
 [project]
-name = "VecturaDB"
+name = "chromadb"
 dynamic = ["version"]
 
-authors = [{ name = "VecturaDB contributors" }]
-description = "Vector database compatible with the Chroma API: the features of Chroma Cloud, that is, of distributed Chroma, on a single node. Independent project. Not affiliated with, endorsed by or sponsored by Chroma Inc. CHROMA is a registered trademark of Chroma Inc., used here only to describe compatibility."
+authors = [{ name = "Jeff Huber", email = "jeff@trychroma.com" }, { name = "Anton Troynikov", email = "anton@trychroma.com" }]
+description = "Chroma."
 readme = "README.md"
 requires-python = ">=3.9"
 classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :: Apache Software License", "Operating System :: OS Independent"]
@@ -34,11 +33,10 @@ ignore_errors = true
 
 [project.scripts]
 chroma = "chromadb.cli.cli:app"
-vecturadb = "chromadb.cli.cli:app"
 
 [project.urls]
-"Homepage" = "https://vecturadb.org"
-"Bug Tracker" = "https://github.com/VecturaDB/VecturaDB/issues"
+"Homepage" = "https://github.com/chroma-core/chroma"
+"Bug Tracker" = "https://github.com/chroma-core/chroma/issues"
 
 [build-system]
 requires = ["setuptools>=61.0", "setuptools_scm[toml]>=6.2", "maturin>=1.0,<2.0"]
