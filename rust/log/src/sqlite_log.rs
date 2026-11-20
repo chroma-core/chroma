@@ -308,8 +308,7 @@ impl SqliteLog {
     }
 
     // The bound of SQLite on created_at, in UTC as CURRENT_TIMESTAMP writes it, of the records the purge may remove: the
-    // records of a collection in use by conditional transactions stay for the cutoff, the others go once applied, as in
-    // Chroma 1.5.9.
+    // records of a collection in use by conditional transactions stay for the cutoff, the others go once applied.
     fn purge_cutoff(&self, collection_id: CollectionUuid) -> String {
         let in_use = self
             .conditional_uses
@@ -1970,7 +1969,7 @@ mod tests {
     }
 
     // The log keeps the records applied only of a collection that conditional transactions use; the others purge them at
-    // once, as Chroma 1.5.9.
+    // once.
     #[tokio::test]
     async fn the_log_keeps_the_records_only_of_the_collections_in_use() {
         let mut log = setup_sqlite_log().await;

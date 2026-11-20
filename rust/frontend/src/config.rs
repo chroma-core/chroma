@@ -191,7 +191,7 @@ pub struct FrontendServerConfig {
     #[serde(default = "default_persist_path")]
     pub persist_path: String,
     /// The shortest time, in seconds, between two saves of a local HNSW index after its first one, whatever
-    /// `sync_threshold` says: 30 without it; 0 saves at every threshold, as Chroma 1.5.9 does, in the background.
+    /// `sync_threshold` says: 0 without it, which saves at every threshold, in the background.
     #[serde(default)]
     pub hnsw_min_save_interval_seconds: Option<u64>,
     /// The limit, in MiB, of the memory that the cache of the blocks of the SPANN indexes holds: 256 without it.
@@ -205,15 +205,15 @@ pub struct FrontendServerConfig {
     pub enable_span_indexing: bool,
     #[serde(default = "default_region")]
     pub region: String,
-    /// The users and their API keys, in the file format of Chroma 0.5 (`chroma_server_authn_credentials_file`).
+    /// The users and their API keys, in the file format of the Python server (`chroma_server_authn_credentials_file`).
     /// Without it, and without `server_authn_credentials`, every request is allowed.
     #[serde(default)]
     pub server_authn_credentials_file: Option<String>,
-    /// A single API key, for every tenant (`chroma_server_authn_credentials` in Chroma 0.5).
+    /// A single API key, for every tenant (`chroma_server_authn_credentials` in the Python server).
     #[serde(default)]
     pub server_authn_credentials: Option<String>,
-    /// The header of the API key (`chroma_auth_token_transport_header` in Chroma 0.5): `X-Chroma-Token`, as on Chroma
-    /// Cloud, or `Authorization` for `Bearer <key>`, and then only that one. Without it, either header.
+    /// The header of the API key (`chroma_auth_token_transport_header` in the Python server): `X-Chroma-Token`, as on
+    /// Chroma Cloud, or `Authorization` for `Bearer <key>`, and then only that one. Without it, either header.
     #[serde(default)]
     pub auth_token_transport_header: Option<String>,
     /// The `server` block of `/api/v2/pre-flight-checks`, set by `chroma run` and never read from the file.
@@ -344,8 +344,8 @@ mod tests {
         );
     }
 
-    // 50,000 records a flush is a choice of the single node, where a flush of the timer that takes them all is followed by
-    // the next at once; distributed Chroma takes 10,000 (rust/worker/chroma_config.yaml).
+    // The single node flushes up to 50,000 records at a time, as a flush of the timer that takes them all is followed
+    // by the next at once; distributed Chroma takes 10,000 (rust/worker/chroma_config.yaml).
     #[test]
     fn local_compaction_manager_takes_50_000_records_a_flush_on_the_single_node() {
         use figment::providers::{Format, Yaml};

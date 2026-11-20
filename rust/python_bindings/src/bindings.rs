@@ -1627,7 +1627,7 @@ impl Bindings {
         Ok(response)
     }
 
-    /// For the tests of Chroma that read the files of an index or the log of SQLite right after a write: a write
+    /// For the Python tests that read the files of an index or the log of SQLite right after a write: a write
     /// returns before the save of the local HNSW index that it started in the background, and before the purge of the
     /// log asked during that save, which comes after it. This waits for that save, then makes that purge.
     fn _wait_for_hnsw_save(&self, collection_id: String) -> ChromaPyResult<()> {

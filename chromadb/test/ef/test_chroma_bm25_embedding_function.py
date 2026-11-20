@@ -79,7 +79,7 @@ def test_matches_rust_reference_values() -> None:
 def test_stems_are_those_of_the_rust_and_js_clients() -> None:
     # The stems of rust-stemmers 1.2.0 (the Rust client) and snowball-stemmers 0.6.0
     # (the JS client), the same as those of snowballstemmer 2.2.0 on the 21,745 words
-    # of the vocabulary of BERT that we compared. snowballstemmer 3.1.1 differs on 44
+    # of the vocabulary of BERT. snowballstemmer 3.1.1 differs on 44
     # of them: universiti, add, internat, organiz and evening here.
     tokenizer = Bm25Tokenizer(get_english_stemmer(), DEFAULT_CHROMA_BM25_STOPWORDS, 40)
 

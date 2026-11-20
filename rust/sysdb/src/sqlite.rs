@@ -2430,7 +2430,7 @@ pub async fn collections_over_compaction_failure_limit_in(
 }
 
 /// The failed compactions of every collection back to 0, at the start of the server: on the single node a restart
-/// tries again the collections left out (Federico, 18/11). Distributed Chroma has no such reset: there a one-off
+/// tries again the collections left out. Distributed Chroma has no such reset: there a one-off
 /// compaction asked by an operator brings a collection back.
 pub async fn reset_compaction_failure_counts_in(
     conn: &mut sqlx::SqliteConnection,

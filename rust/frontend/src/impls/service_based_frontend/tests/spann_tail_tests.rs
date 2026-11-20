@@ -1847,7 +1847,7 @@ async fn a_stop_during_a_flush_waits_for_it_and_leaves_the_data_right_impl() {
 
 // As the compaction manager of distributed Chroma, a round of the timer schedules the next one when it starts, not when
 // its flushes end: while the flush of one collection runs, the next round flushes another collection, and skips the one
-// still flushing. Before, no round started until the flushes of the last one had ended.
+// still flushing.
 #[test]
 fn a_round_starts_while_a_flush_of_the_last_one_runs() {
     on_a_large_stack(
@@ -1899,7 +1899,7 @@ async fn a_round_starts_while_a_flush_of_the_last_one_runs_impl() {
 
 // A write to a SPANN collection checks that the files of its last flush can be read once for each flush, as the check of
 // an HNSW index loads it once: 20 writes with no flush between them open the files once, and the first write after a
-// flush opens the new ones. Before, every write opened them.
+// flush opens the new ones.
 #[test]
 fn a_write_checks_the_files_of_a_flush_once() {
     on_a_large_stack(

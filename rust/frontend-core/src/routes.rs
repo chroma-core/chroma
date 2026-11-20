@@ -52,7 +52,7 @@ pub trait SystemState: Clone + Send + Sync + 'static {
     async fn heartbeat(&self) -> Result<HeartbeatResponse, ServerError>;
     fn max_batch_size(&self) -> u32;
     fn version(&self) -> String;
-    /// The `server` block of the pre-flight checks; without it the answer is Chroma's.
+    /// The `server` block of the pre-flight checks; without it the answer has only the two fields.
     fn server_info(&self) -> Option<ServerInfo> {
         None
     }
@@ -145,7 +145,7 @@ pub async fn pre_flight_checks<S: SystemState>(
 ) -> Result<Json<ChecklistResponse>, ServerError> {
     server.system_metrics().pre_flight_checks.add(1, &[]);
     // The block goes only to whom the server knows, which without authentication is everyone. Never a 401: without
-    // a valid key the answer is Chroma's.
+    // a valid key the answer has only the two fields.
     let server_info = match server.server_info() {
         Some(info) if server.auth().get_user_identity(&headers).await.is_ok() => Some(info),
         _ => None,

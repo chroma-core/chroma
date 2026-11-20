@@ -54,8 +54,8 @@ pub struct LocalCompactionManagerConfig {
     pub min_compaction_size: usize,
     /// The records of the log that one flush writes at most: 50,000 on the single node, where a flush of the timer that
     /// takes them all is followed by the next at once; the compactor of distributed Chroma takes 10,000
-    /// (rust/worker/chroma_config.yaml), and the measures of the single node under a continuous load drained the log too
-    /// slowly with them.
+    /// (rust/worker/chroma_config.yaml), which drain the log of the single node too slowly under a continuous write
+    /// load.
     #[serde(default = "LocalCompactionManagerConfig::default_max_compaction_size")]
     pub max_compaction_size: usize,
     /// The records of a partition of a flush, at least: the records of an id, or of a document when the collection groups
@@ -70,10 +70,10 @@ pub struct LocalCompactionManagerConfig {
     /// fewer records than min_compaction_size.
     #[serde(default = "LocalCompactionManagerConfig::default_timeout_us")]
     pub timeout_us: u64,
-    /// How long a stop waits for the work that runs out of the actor, the SPANN flushes, and then for the connections of
-    /// SQLite, before it closes the database anyway: 30 s, the default terminationGracePeriodSeconds of Kubernetes, which
-    /// is what bounds the stop of the components of distributed Chroma, as neither Chroma nor distributed Chroma has a
-    /// setting of its own.
+    /// How long a stop waits for the work that runs out of the actor, the SPANN flushes, and then for the connections
+    /// of SQLite, before it closes the database anyway: 30 s, the default terminationGracePeriodSeconds of Kubernetes,
+    /// which is what bounds the stop of the components of distributed Chroma, as neither the single node nor
+    /// distributed Chroma has a setting of its own.
     #[serde(default = "LocalCompactionManagerConfig::default_shutdown_grace_sec")]
     pub shutdown_grace_sec: u64,
     /// How often the log of a collection that conditional transactions use is purged, as gc_interval_mins (120) of the
@@ -82,7 +82,7 @@ pub struct LocalCompactionManagerConfig {
     pub purge_interval_sec: u64,
     /// Where the attached functions write their files, count_to_file_async: the storage of distributed Chroma, in its
     /// format (the storage of fn_consumer_service in rust/worker/chroma_config.yaml), for example s3 with a bucket and
-    /// its credentials. Without it, the data path, as the SPANN indexes (Federico, 01/11).
+    /// its credentials. Without it, the data path, as the SPANN indexes.
     #[serde(default)]
     pub storage: Option<chroma_storage::config::StorageConfig>,
     /// The failed flushes in a row after which a SPANN collection is left out of the rounds, as max_failure_count of the
@@ -770,8 +770,8 @@ impl LocalCompactionManager {
         };
         let hnsw_max_seq_id = match &hnsw_reader {
             // The instance stays replayed while a write's backfill runs: a read that needs the records of its snapshot
-            // in the index waits for them (applied_seq_id_in_memory), and the others go on, as in Chroma 1.5.9, whose
-            // writes did not reset the flag of the collection. A backfill that fails resets it (handle).
+            // in the index waits for them (applied_seq_id_in_memory), and the others go on: a write does not reset the
+            // flag of the collection. A backfill that fails resets it (handle).
             Some(reader) => {
                 *loaded = Some(reader.index.clone());
                 reader
@@ -1021,7 +1021,7 @@ impl Handler<PurgeLogsMessage> for LocalCompactionManager {
         ctx: &ComponentContext<LocalCompactionManager>,
     ) -> Self::Result {
         // Every write, and every read that backfilled, asks for a purge. A collection without conditional transactions
-        // keeps no record once applied: its purge runs now, on the few records since the last one, as in Chroma 1.5.9.
+        // keeps no record once applied: its purge runs now, on the few records since the last one.
         // The purge of a collection with conditional transactions may remove the records of hours: it waits for the timer.
         let on_the_timer = match &self.log {
             Log::Sqlite(log) => log.used_by_conditional_transactions(message.collection_id),
@@ -1151,7 +1151,7 @@ impl Handler<ScheduledCompactMessage> for LocalCompactionManager {
             }
         }
         // The asynchronous functions behind the records applied to their input, which their queue, the rows of
-        // attached_functions (Federico, 04/11), keeps: as the consumer of distributed Chroma polls its queue.
+        // attached_functions, keeps: as the consumer of distributed Chroma polls its queue.
         match attached_functions::run::async_due(&self.sqlite_db).await {
             Ok(due) => {
                 let mut runner = self.function_runner();
@@ -1416,8 +1416,8 @@ impl LocalCompactionManager {
         }
     }
 
-    // At the start of the server, every count back to 0: a restart tries again the collections left out (Federico,
-    // 18/11). Distributed Chroma brings a collection back with a one-off compaction instead.
+    // At the start of the server, every count back to 0: a restart tries again the collections left out.
+    // Distributed Chroma brings a collection back with a one-off compaction instead.
     async fn reset_compaction_failure_counts(&self) {
         let reset = match self.sqlite_db.get_conn().acquire().await {
             Ok(mut conn) => {
@@ -1969,7 +1969,7 @@ impl SpannFlusher {
             .map_err(|err| write(err.boxed()))?;
         // As the compaction of distributed Chroma (rust/worker/src/execution/orchestration/log_fetch_orchestrator.rs and
         // apply_logs_orchestrator.rs): the partitions materialized, then each applied to each segment as a task of its own.
-        // A failure ends the flush at once: dropping the tasks aborts them. One difference, that Federico chose: the
+        // A failure ends the flush at once: dropping the tasks aborts them. One difference: the
         // partitions are materialized one after the other, in the order of the log, so that the new records take their
         // offset ids in the order of the log, as a read gives them to the records of the tail; distributed Chroma
         // materializes them at once, and the ids go in the order its tasks run, which can change between two flushes of the
@@ -2166,7 +2166,7 @@ fn partition_key(id: &str, group_chunks: bool) -> &str {
 }
 
 // The records in partitions of at least partition_size records, as PartitionOperator::partition of distributed Chroma, with
-// one difference that Federico chose: the keys taken in the order of their first record in the log, not in the order of a
+// one difference: the keys taken in the order of their first record in the log, not in the order of a
 // HashMap, so that the same log always gives the same partitions and a failure can be repeated.
 fn partition_records(
     records: &Chunk<LogRecord>,

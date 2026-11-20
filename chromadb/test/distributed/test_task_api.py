@@ -134,8 +134,8 @@ def _wait_for_wqs_failure_count(
     # The single node keeps the queue of the asynchronous functions in the rows of
     # attached_functions of its SQLite database, not in workqueue_state.parquet as
     # distributed Chroma: against it the failure count is read from the database
-    # of the server under test, given by CHROMA_SQLITE_PATH. Without it, as in the
-    # original, from workqueue_state.parquet on MinIO.
+    # of the server under test, given by CHROMA_SQLITE_PATH. Without it, from
+    # workqueue_state.parquet on MinIO, as distributed Chroma keeps it.
     path = os.environ.get("CHROMA_SQLITE_PATH")
     parquet = None if path else pytest.importorskip("pyarrow.parquet")
 

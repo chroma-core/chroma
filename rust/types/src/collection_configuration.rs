@@ -424,8 +424,8 @@ impl TryFrom<&Schema> for InternalCollectionConfiguration {
 }
 
 impl InternalCollectionConfiguration {
-    /// The configuration of a collection read from the disk, from its schema: its HNSW settings checked as Chroma 1.5.9
-    /// checked them, so that a collection that Chroma 1.5.9 stored above the bounds of a request is read
+    /// The configuration of a collection read from the disk, from its schema: its HNSW settings checked as a stored
+    /// collection, so that a collection that Chroma 1.5.9 stored above the bounds of a request is read
     /// (InternalHnswConfiguration::validate_persisted).
     pub fn from_persisted_schema(schema: &Schema) -> Result<Self, String> {
         Self::from_schema(schema, true)

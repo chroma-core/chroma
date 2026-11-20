@@ -117,7 +117,7 @@ def test_bm25_scores_of_chroma_cloud(tmp_path: Path) -> None:
         result = collection.search(
             Search().rank(Knn(query="fox", key="doc_bm25")).limit(10).select(K.SCORE)
         )
-        # Chroma Cloud, 304 records with 2 containing "fox", after indexing: -12.50207.
+        # The score Chroma Cloud gives for these 304 records, 2 of them containing "fox", once indexed: -12.50207.
         assert result["ids"] == [["fox1", "fox2"]]
         for score in result["scores"][0]:
             assert abs(score - (-12.50207)) < 5e-6

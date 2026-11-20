@@ -244,7 +244,7 @@ pub struct Schema {
 }
 
 // The HNSW settings of an index on the disk above the bounds of a request (Chroma #7825), as Chroma 1.5.9 stored them,
-// told in the log once for each segment that a process opens: the index is opened with them, as Chroma 1.5.9 opens it.
+// told in the log once for each segment that a process opens: the index is opened with them.
 fn warn_once_above_the_bounds(segment: &Segment, config: &InternalHnswConfiguration) {
     static TOLD: LazyLock<std::sync::Mutex<std::collections::HashSet<crate::SegmentUuid>>> =
         LazyLock::new(Default::default);
@@ -1341,8 +1341,8 @@ impl Schema {
         segment: &Segment,
     ) -> Result<Option<InternalHnswConfiguration>, HnswParametersFromSegmentError> {
         if let Some(config) = self.get_internal_hnsw_config() {
-            // An index on the disk is opened with the checks of Chroma 1.5.9, and its settings above the bounds of a
-            // request are told once in the log.
+            // An index on the disk is opened with the checks of a stored collection, and its settings above the bounds
+            // of a request are told once in the log.
             config.validate_persisted()?;
             warn_once_above_the_bounds(segment, &config);
             let config_from_metadata =

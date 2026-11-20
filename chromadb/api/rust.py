@@ -116,7 +116,7 @@ class RustBindingsAPI(ServerAPI):
             if migration_mode == "apply"
             else chromadb_rust_bindings.MigrationMode.Validate
         )
-        # In process the database keeps the rollback journal of Chroma: a client may share its folder with other
+        # In process the database keeps the rollback journal (journal_mode delete): a client may share its folder with other
         # processes, as a child of multiprocessing, where the WAL of the server, alone with its folder, fails.
         sqlite_config = chromadb_rust_bindings.SqliteDBConfig(
             hash_type=hash_type_bindings,

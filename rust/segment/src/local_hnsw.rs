@@ -45,7 +45,7 @@ pub const HNSW_INDEX_FILES: [&str; 4] = chroma_index::hnsw_provider::FILES;
 const HNSW_PERSISTENCE_VERSION: i32 = 1;
 
 // The shortest time between two saves of an index by the same instance, after its first one: none, so an index saves
-// at every sync_threshold records, as in Chroma 1.5.9. The journal of a save is taken under the write lock of the index
+// at every sync_threshold records. The journal of a save is taken under the write lock of the index
 // and grows with the records of the save, so the fewer records a save holds, the shorter every write that waits for
 // that lock; the files are written in the background, without it. A longer interval keeps the records after the last
 // save in the log of SQLite, whose position for the segment moves only after a save, and the next load applies them
@@ -163,7 +163,7 @@ async fn get_current_seq_id(
 // The journal of a save cut by a stop, before anything reads the files of the index in index_folder: applied when it is
 // the last save of the index, and discarded when the files were saved after it by a program that writes no journal, as
 // Chroma 1.5.9 opening the same folder. The journal carries the ID map of its save, with the log position it publishes;
-// this version moves the position of the segment in SQLite only after that save, so its own journal always reaches the
+// the position of the segment in SQLite moves only after that save, so a journal written here always reaches the
 // position in SQLite. A journal that stops before it is older than the files: applying it would put back records that
 // the log already replayed past.
 async fn apply_journals_newer_than_data(
@@ -390,7 +390,7 @@ impl LocalHnswSegmentReader {
                 }
                 // No pickle and no position in SQLite: no save was published, and the files there are those that the
                 // creation of the index wrote with no sync, empty or cut after a power cut. The log has every record, so
-                // they are not read, as in Chroma 1.5.9.
+                // they are not read.
                 // Return uninitialized reader.
                 Err(LocalHnswSegmentReaderError::UninitializedSegment)
             }
@@ -806,7 +806,7 @@ impl LocalHnswView<'_> {
     /// distances, and embeddings when asked: those of the index without the records that the tail changes, and those
     /// of the tail by brute force, merged by distance, as the KNN of distributed Chroma merges a segment and its log
     /// (rust/worker/src/execution/operators/knn_log.rs and knn_merge.rs). A user id that the moment does not hold fails
-    /// the query with IdNotFound, as on Chroma 1.5.9. The query is normalized for the cosine space by the caller.
+    /// the query with IdNotFound. The query is normalized for the cosine space by the caller.
     pub fn query(
         &self,
         allowed_user_ids: Option<&[String]>,
@@ -1118,8 +1118,8 @@ impl Inner {
 /// An index with what a read checks before it uses it, readable without its lock, while a backfill holds the write lock
 /// for its apply and its save: the position in the log of the last record the index holds in memory, which a read that
 /// needs the records of its snapshot of SQLite compares with it, and three flags that copy the fields of Inner of the same
-/// name, written with them under the write lock. Chroma 1.5.9's count and get checked a flag of the collection and read
-/// SQLite, without waiting for the index.
+/// name, written with them under the write lock. A count or a get checks a flag of the collection and reads SQLite,
+/// without waiting for the index.
 pub struct IndexShared {
     lock: tokio::sync::RwLock<Inner>,
     applied_seq_id: AtomicU64,
@@ -1562,7 +1562,7 @@ impl LocalHnswSegmentWriter {
                 }
                 // With no committed watermark or pickle, replay starts at zero, and the index is written again from it.
                 // The files there are not read: no save was published, and those that the creation of the index wrote
-                // with no sync come back empty or cut after a power cut, as in Chroma 1.5.9.
+                // with no sync come back empty or cut after a power cut.
                 // Initialize index.
                 let index_config = IndexConfig::new(
                     dimensionality as i32,
@@ -2002,8 +2002,8 @@ fn take_save(
 
 impl Save {
     // The files written from the journal, which syncs the journal, the folder of the index and the folder above it, then
-    // the four files and the ID map, and only then removes the journal (persistJournalBytes of the fork of hnswlib): a
-    // power cut or a snapshot of the disk finds the index of this save or of the one before. Chroma 1.5.9 synced
+    // the four files and the ID map, and only then removes the journal (persistJournalBytes of hnswlib): a power cut or
+    // a snapshot of the disk finds the index of this save or of the one before. A save without the journal syncs
     // nothing.
     async fn write_files(&mut self) -> Result<(), String> {
         let permit = acquire_hnsw_files().await;
@@ -2215,7 +2215,7 @@ mod tests {
             .map_err(|err| err.to_string())
     }
 
-    // As Chroma 1.5.9: on Windows hnswlib opens <segment id>\data_level0.bin without long paths, so a data path
+    // On Windows hnswlib opens <segment id>\data_level0.bin without long paths, so a data path
     // reaches 206 characters, and the ID map, 6 characters longer, must reach them too.
     #[cfg(windows)]
     #[tokio::test]
@@ -2223,7 +2223,7 @@ mod tests {
         assert_eq!(persist_and_read_back(206).await, Ok(vec![1.0, 2.0, 3.0]));
     }
 
-    // Past 206 characters hnswlib writes nothing; Chroma 1.5.9 then lost the index in silence, here the write fails.
+    // Past 206 characters hnswlib writes nothing, so the write fails instead of losing the index in silence.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_longer_data_path_fails_the_write_on_windows() {
@@ -2774,7 +2774,7 @@ mod tests {
         writer.index.close().await;
     }
 
-    // An index saves at every sync_threshold by default, as Chroma 1.5.9: the journal of a save is taken under the write
+    // An index saves at every sync_threshold by default: the journal of a save is taken under the write
     // lock of the index and grows with the records of the save, so fewer records a save keep that lock shorter. The
     // position of the segment in SQLite, which a save moves, follows every threshold.
     #[tokio::test]

@@ -1520,7 +1520,7 @@ impl SqliteMetadataReader {
         // The rows of the selection go only now, after the last query of the get: every query of the get runs on one
         // connection, and the memory of those rows, freed before the next query, went back to the thread of that
         // connection just before its first large allocation, which then had malloc merge it all (in a cold get, the copy
-        // of the text of the query of the arrays, 60 KB for 20000 records). Freed here, the next get takes it again.
+        // of the text of the query of the arrays). Freed here, the next get takes it again.
         #[cfg(test)]
         ROWS_AFTER_LAST_QUERY
             .lock()
@@ -2269,8 +2269,8 @@ async fn stop_get(segment: &chroma_types::SegmentUuid) {
 
 // Whether a segment has sparse metadata, asked once per apply_logs inside the write transaction. CROSS JOIN keeps the
 // sparse table as the outer loop: with JOIN, SQLite walked every embedding of the segment through its index on
-// segment_id and looked each one up in the sparse table, empty or not, so every write waited 27 ms at 325k
-// embeddings, more as the collection grew. Now the walk is bounded by the sparse rows, and a segment that has some
+// segment_id and looked each one up in the sparse table, empty or not, so every write walked all the embeddings of the
+// segment, longer as the collection grew. Now the walk is bounded by the sparse rows, and a segment that has some
 // answers at its first.
 pub(crate) const SPARSE_PRESENCE_QUERY: &str = "SELECT EXISTS(SELECT 1 FROM embedding_metadata_sparse AS sparse CROSS JOIN embeddings ON embeddings.id = sparse.id WHERE embeddings.segment_id = ?)";
 
@@ -3135,8 +3135,8 @@ mod tests {
         schema
     }
 
-    // The BM25 vectors of ChromaBm25EmbeddingFunction (chromadb 1.5.9, k 1.2, b 0.75, avg_doc_length 256) for the
-    // four documents of the Cloud comparison (CLOUD-PROVE.md), and of the query "fox".
+    // The BM25 vectors of ChromaBm25EmbeddingFunction (chromadb 1.5.9, k 1.2, b 0.75, avg_doc_length 256) for four
+    // documents, and of the query "fox".
     fn bm25_documents() -> Vec<(&'static str, Vec<(u32, f32)>)> {
         let doc =
             |indices: &[u32], value: f32| indices.iter().map(|i| (*i, value)).collect::<Vec<_>>();
@@ -3193,7 +3193,7 @@ mod tests {
                 )
             })
             .collect();
-        // Records without the term, as the 300 fillers of the Cloud test: they change n, not n_t.
+        // Records without the term: they change n, not n_t.
         for f in 0..fillers {
             logs.push(sparse_log(
                 10 + f as i64,
@@ -3221,10 +3221,11 @@ mod tests {
             .collect()
     }
 
-    // BM25 with IDF as on Chroma Cloud once the collection is indexed: only fox1 and fox2, with the score of Cloud.
+    // BM25 with IDF as on Chroma Cloud once the collection is indexed: only fox1 and fox2, with the score Chroma Cloud
+    // gives.
     #[tokio::test]
     async fn test_sparse_bm25_scores_of_chroma_cloud() {
-        // 4 records, n_t 2: the distributed cluster on AKS answered -0.9481 after compaction.
+        // 4 records, n_t 2: distributed Chroma gives -0.9481 after compaction.
         let four = bm25_fox(0).await;
         assert_eq!(
             four.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
@@ -3233,7 +3234,7 @@ mod tests {
         for (_, score) in &four {
             assert!((score - (-0.9481)).abs() < 5e-5, "{score}");
         }
-        // 304 records, n_t 2: Chroma Cloud answered -12.50207 (CLOUD-PROVE.md, test B, after indexing).
+        // 304 records, n_t 2: Chroma Cloud gives -12.50207 after indexing.
         let many = bm25_fox(300).await;
         assert_eq!(
             many.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
@@ -3860,7 +3861,7 @@ mod tests {
 
     // A get keeps the rows of its selection until after its last query: its queries run on one connection, and rows freed
     // before the next query had malloc merge their memory at the first large allocation of that query, on the same
-    // thread (in a cold get of 20000 records on a folder of Windows mounted in Docker, 17.4 ms inside malloc).
+    // thread, a large cost in a cold get of many records.
     #[tokio::test]
     async fn test_get_keeps_its_selection_until_its_last_query() {
         let logs = (1..=3)
@@ -5664,7 +5665,7 @@ mod tests {
         );
     }
 
-    // The presence check answers as before with sparse rows in the segment, only in another segment, and in none.
+    // The presence check answers right with sparse rows in the segment, only in another segment, and in none.
     #[tokio::test]
     async fn sparse_presence_answers_for_the_segment_only() {
         let db = get_new_sqlite_db().await;

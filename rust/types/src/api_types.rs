@@ -194,8 +194,8 @@ impl ChromaError for ResetError {
 pub struct ChecklistResponse {
     pub max_batch_size: u32,
     pub supports_base64_encoding: bool,
-    /// The server that answers, when it says it: with API keys, only to a request with a valid key. Chroma does
-    /// not send it, so the other fields stay as Chroma's.
+    /// The server that answers, when it says it: with API keys, only to a request with a valid key. Without it
+    /// the answer has only the other fields, as from distributed Chroma.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<ServerInfo>,
 }
@@ -208,7 +208,7 @@ pub struct ServerInfo {
     pub name: String,
     /// The version of the server, which `/api/v2/version` does not give.
     pub version: String,
-    /// What the server has beyond the single node of Chroma, such as `sparse_vector_index`, `bm25`, `search`,
+    /// What the server has that not every server has, such as `sparse_vector_index`, `bm25`, `search`,
     /// `fork` and `api_keys`.
     pub features: Vec<String>,
 }

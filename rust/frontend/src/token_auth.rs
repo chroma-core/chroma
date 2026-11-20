@@ -1,6 +1,7 @@
-//! API keys on a single node. The users and their keys come from a file in the format of Chroma 0.5
+//! API keys on a single node. The users and their keys come from a file in the format of the Python server
 //! (chromadb/auth/token_authn: users with an id, a tenant, databases and tokens), and the server answers as Chroma
-//! Cloud does: 401 without a valid key, 403 outside the tenant and the databases of the key, and the identity of the key.
+//! Cloud does: 401 without a valid key, 403 outside the tenant and the databases of the key, and the identity of the
+//! key.
 
 use std::collections::{HashMap, HashSet};
 use std::future::{ready, Future};
@@ -15,11 +16,12 @@ use serde::Deserialize;
 use crate::auth::{AuthError, AuthenticateAndAuthorize, AuthzAction, AuthzResource};
 use crate::config::FrontendServerConfig;
 
-/// Every tenant, or every database of a tenant, as in Chroma 0.5.
+/// Every tenant, or every database of a tenant, as in the Python server.
 const ALL: &str = "*";
 
-/// The header that carries the key, as `chroma_auth_token_transport_header` in Chroma 0.5. Without the setting the key is
-/// taken from either: `X-Chroma-Token`, as Chroma Cloud, or `Authorization: Bearer`, the default of Chroma 0.5.
+/// The header that carries the key, as `chroma_auth_token_transport_header` in the Python server. Without the setting
+/// the key is taken from either: `X-Chroma-Token`, as Chroma Cloud, or `Authorization: Bearer`, the default of the
+/// Python server.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TokenTransportHeader {
     /// `Authorization: Bearer <key>`
@@ -76,7 +78,7 @@ pub enum TokenAuthenticationError {
     InvalidHeader(String),
 }
 
-// As Chroma 0.5: ASCII letters, digits and punctuation.
+// As the Python server (chromadb/auth/token_authn): ASCII letters, digits and punctuation.
 fn valid_token(token: &str) -> bool {
     token
         .chars()
@@ -92,7 +94,7 @@ pub struct TokenAuthentication {
 
 impl TokenAuthentication {
     /// The keys of the server configuration, or None when it names neither a credentials file nor a key: the server
-    /// then allows every request, as Chroma without an authentication provider.
+    /// then allows every request, as without an authentication provider.
     pub fn from_config(
         config: &FrontendServerConfig,
     ) -> Result<Option<Self>, TokenAuthenticationError> {
@@ -345,7 +347,7 @@ users:
         }
     }
 
-    // The answers measured on Chroma Cloud: 401 without a valid key, 403 outside the tenant and the databases of the key.
+    // The answers of Chroma Cloud: 401 without a valid key, 403 outside the tenant and the databases of the key.
     #[test]
     fn keys_answer_as_chroma_cloud() {
         let auth = auth_with(CREDENTIALS, None);
@@ -478,7 +480,7 @@ users:
     }
 
     // Without the setting, the key in either header: `X-Chroma-Token` as Chroma Cloud, `Authorization: Bearer` as the
-    // default of Chroma 0.5 and the clients and consoles that send it.
+    // default of the Python server and the clients and consoles that send it.
     #[test]
     fn without_the_setting_the_key_travels_in_either_header() {
         let auth = auth_with(CREDENTIALS, None);
@@ -549,7 +551,7 @@ users:
         assert_eq!(user_of(&auth, &HeaderMap::new()), None);
     }
 
-    // With the setting of Chroma 0.5, only the chosen header.
+    // With chroma_auth_token_transport_header set, only that header.
     #[test]
     fn with_the_setting_only_the_chosen_header() {
         let bearer = headers(&[("authorization", "Bearer token-a")]);
@@ -588,7 +590,7 @@ users:
         );
     }
 
-    // The checks of Chroma 0.5 on the file.
+    // The checks of the Python server on the credentials file.
     #[test]
     fn invalid_credentials_are_rejected_at_startup() {
         let mut file = tempfile::NamedTempFile::new().unwrap();

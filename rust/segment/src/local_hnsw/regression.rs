@@ -375,9 +375,9 @@ async fn initialized_files_without_pickle_are_valid_until_first_persist() {
     );
 }
 
-// A power cut before the first save: the files that the creation of the index wrote with no sync come back empty or cut,
-// with no pickle and no position in SQLite. Nothing of them was published, so the index is built again from the log, as
-// Chroma 1.5.9 did, which did not read them.
+// A power cut before the first save: the files that the creation of the index wrote with no sync come back empty or
+// cut, with no pickle and no position in SQLite. Nothing of them was published, so the index is built again from the
+// log, without reading them.
 #[tokio::test]
 async fn files_cut_by_a_power_cut_before_the_first_save_are_built_again() {
     for keep in [0, 7] {
@@ -1431,9 +1431,10 @@ async fn a_journal_newer_than_the_position_in_sqlite_is_applied() {
     assert_journal_fixture_recovers(&root, &sqlite, &collection, &segment, tail).await;
 }
 
-// The round trip with Chroma 1.5.9: this version stopped in the middle of a save leaves its journal; Chroma 1.5.9 opens the
-// folder, applies the log past it and saves the files and the ID map with no journal. Back on this version the journal is
-// older than the files: it is discarded, not applied over them, and the record of 1.5.9 stays.
+// The round trip with Chroma 1.5.9: a server stopped in the middle of a save leaves its journal; Chroma 1.5.9 opens the
+// folder, applies the log past it and saves the files and the ID map with no journal. When the current server opens the
+// folder again, the journal is older than the files: it is discarded, not applied over them, and the record of 1.5.9
+// stays.
 #[tokio::test]
 async fn a_journal_older_than_files_saved_by_chroma_1_5_9_is_discarded() {
     let (root, sqlite, collection, segment, mut writer, _tail) = journal_fixture().await;
@@ -1481,7 +1482,7 @@ async fn a_journal_older_than_files_saved_by_chroma_1_5_9_is_discarded() {
     );
 }
 
-// As a count or a get of Chroma 1.5.9, which checked a flag of the collection and read SQLite: the checks of a read on a
+// A count or a get checks a flag of the collection and reads SQLite: the checks of a read on a
 // replayed instance answer while a backfill holds the write lock of the index for its apply and save.
 #[tokio::test]
 async fn the_checks_of_a_read_answer_while_a_backfill_holds_the_index() {

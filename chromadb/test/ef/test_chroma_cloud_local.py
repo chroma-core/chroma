@@ -1,5 +1,5 @@
 """chroma-cloud-qwen and chroma-cloud-splade computed on this machine: the configuration and the schema that Chroma Cloud stored,
-the cache of the model files, and the vectors against those that Chroma Cloud returned on 25 October 2026.
+the cache of the model files, and the vectors against those that Chroma Cloud returns.
 
 The tests of the vectors need the model files: they run when the files are in ~/.cache/chroma/onnx_models, or when
 CHROMA_TEST_HOSTED_MODELS names the models they may download, like qwen-float16,splade (1.7 GB; qwen-float32 is 2.4 GB more);
@@ -50,7 +50,7 @@ SPLADE_CONFIG = DATA["schema"]["keys"]["splade"]["sparse_vector"][
     "sparse_vector_index"
 ]["config"]["embedding_function"]["config"]
 
-# Measured against Chroma Cloud, in float16 and float32: 1 - cosine at most 4.5e-6, a value at most 5.4e-4. SPLADE: the service
+# Against the vectors of Chroma Cloud, in float16 and float32: 1 - cosine at most 4.5e-6, a value at most 5.4e-4. SPLADE: the service
 # has a few more terms, below 0.016, and the values of the terms of both differ by up to 0.045.
 COSINE_TOLERANCE = 1e-5
 VALUE_TOLERANCE = 1e-3
@@ -328,9 +328,9 @@ def qwen_from_config() -> ChromaCloudQwenEmbeddingFunction:
 
 
 def test_onnxruntime_is_a_dependency_below_1_29() -> None:
-    # From onnxruntime 1.29.0 on, Qwen in float16 is computed otherwise on Linux arm64:
-    # 1 - cosine up to 4.0e-4 from the vectors of Chroma Cloud, against 4.3e-6 with
-    # 1.28.0, and two of the 12 queries rank the documents otherwise.
+    # From onnxruntime 1.29.0 on, Qwen in float16 is computed otherwise on Linux arm64,
+    # beyond the tolerances against the vectors of Chroma Cloud, and some queries rank
+    # the documents otherwise.
     root = Path(__file__).resolve().parents[3]
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     dependencies = re.search(r"^dependencies = \[(.*)\]$", pyproject, re.MULTILINE)

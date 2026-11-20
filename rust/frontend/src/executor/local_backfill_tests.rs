@@ -286,7 +286,7 @@ async fn backfill_and_purge_error_matrix_logs_failures_and_retries() {
         assert_eq!(f.metrics.counts(), (replay_attempts, 1));
 
         // Repair the failure and prove failed attempts remain eligible for retry: the next write asks for the
-        // backfill and the purge again, as a read of a replayed instance no longer does.
+        // backfill and the purge again, which a read of a replayed instance does not do.
         f.segments.collection.dimension = None;
         f.sysdb.add_collection(f.segments.collection.clone());
         sqlx::query("DROP TRIGGER IF EXISTS reject_purge")
@@ -366,7 +366,7 @@ async fn stopped_compactor_reports_request_failures() {
     f.stop().await;
 }
 
-// As in Chroma 1.5.9, a read of an instance that has replayed its log does not reach the compactor: it waits behind no
+// A read of an instance that has replayed its log does not reach the compactor: it waits behind no
 // backfill or purge of the writes. With the compactor stopped, the read still answers.
 #[tokio::test]
 async fn a_read_of_a_replayed_instance_does_not_wait_for_the_compactor() {

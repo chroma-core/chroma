@@ -145,7 +145,7 @@ IN_PROCESS_FEATURES = (
 
 
 def server_has(client: Any, feature: str) -> bool:
-    """Whether the server of a client has a feature beyond the single node of Chroma, such as `search`, as it says
+    """Whether the server of a client has a feature that not every server has, such as `search`, as it says
     in the server block of its pre-flight checks. Outside the two local modes, every feature, as distributed Chroma.
     """
     if feature == "spann":
@@ -1245,7 +1245,7 @@ def cluster_server_is_single_node() -> bool:
 def pytest_collection_modifyitems(config: pytest.Config, items: List[pytest.Item]) -> None:
     """In cluster mode against the single-node server, the tests marked `not_on_single_node` are skipped with
     their reason: they need the infrastructure of distributed Chroma, expect what distributed Chroma does where the
-    single node differs, or fail for a difference that is tracked."""
+    single node differs, or fail for a known difference."""
     if not cluster_server_is_single_node():
         return
     for item in items:

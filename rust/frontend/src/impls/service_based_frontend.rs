@@ -289,7 +289,7 @@ impl ServiceBasedFrontend {
     }
 
     // A read of the single node reads what its segments applied, whatever the tail of the log: only a conditional read
-    // looks at the log, so that the others cost what they cost in Chroma 1.5.9.
+    // looks at the log, so that the others pay nothing for it.
     fn scouts_every_read(&self) -> bool {
         self.enable_log_scouting && !matches!(self.log_client, Log::Sqlite(_))
     }
@@ -4292,8 +4292,8 @@ mod tests {
             )
             .await
             .unwrap();
-        // Bypass API validation to model a configuration persisted that Chroma 1.5.9 refused too: a configuration outside
-        // the bounds of a request, which Chroma 1.5.9 accepted, is read as stored.
+        // Bypass API validation to model a stored configuration outside the bounds of a request, as Chroma 1.5.9
+        // accepted it: it is read as stored.
         frontend
             .sysdb_client
             .update_collection(
@@ -4660,7 +4660,7 @@ mod tests {
             .unwrap()
     }
 
-    // With the option off, a request for SPANN, in the configuration or in the schema, gets HNSW as before; with it on,
+    // With the option off, a request for SPANN, in the configuration or in the schema, gets HNSW; with it on,
     // and without it, as the option is on by default, the segments of distributed Chroma. A request without SPANN gets
     // HNSW either way.
     #[tokio::test]
@@ -5160,7 +5160,7 @@ mod tests {
     }
 
     // A conditional read sees every record before its token, or a commit at that token conflicts with the records it
-    // missed: as the log service of distributed Chroma (the lost update of the oracle of 01/11).
+    // missed, as the log service of distributed Chroma does: otherwise a concurrent commit is lost.
     async fn a_commit_not_applied_is_seen_or_conflicts(
         frontend: &mut ServiceBasedFrontend,
         db: &SqliteDb,
@@ -5411,8 +5411,8 @@ mod tests {
 
     // A conditional read whose own get applies the log takes a token past what it applied, so that its commit does not
     // conflict with the records it read: as log_upper_bound_offset in distributed Chroma, the token of a read is the
-    // position it read at (the false conflicts of the oracle of 01/11). A new frontend on the data replays the log in its
-    // first get, which applies the row inserted by hand after the first frontend stopped.
+    // position it read at, or its commit would conflict with the records it read. A new frontend on the data replays
+    // the log in its first get, which applies the row inserted by hand after the first frontend stopped.
     async fn a_read_that_applies_the_log_commits_without_a_conflict(spann: bool) {
         let root = tempfile::tempdir().unwrap();
         let collection_id = {
@@ -6276,7 +6276,7 @@ mod tests {
     // An asynchronous function attached to a collection whose log is already purged runs as its backfill, on every
     // current record, as distributed Chroma runs a function behind what its log keeps. The log of an HNSW collection is
     // purged up to the last save of its index, every 1,000 records (sync_threshold): one write of 1,000 records, of
-    // which the purge keeps the last, as Chroma 1.5.9 does.
+    // which the purge keeps the last.
     #[tokio::test]
     async fn an_asynchronous_function_attached_after_the_purge_counts_the_records() {
         let root = tempfile::tempdir().unwrap();
@@ -7862,8 +7862,8 @@ mod tests {
     }
 
     // The cleanup of the files of the replaced versions of a SPANN collection reads the roots of their blockfiles
-    // together, as distributed Chroma lists the files of a version: one after the other, on a folder mounted from
-    // another system, the reads of the roots of the versions of a minute held the compactor for 2.2 to 3.4 s. Here the
+    // together, as distributed Chroma lists the files of a version: read one after the other, each root costs a
+    // round trip on a network filesystem, and the compactor waits for all of them. Here the
     // first two reads of roots of the record segment meet where they read the files, which reads one after the other
     // never do.
     #[test]
@@ -7897,9 +7897,9 @@ mod tests {
             .load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    // The cleanup removes the files that no version names together, as distributed Chroma deletes them: one after the
-    // other, on a folder mounted from another system, the removals after the versions of a minute held the compactor
-    // for up to 5.6 s. Here two block files that no version names meet where they are removed.
+    // The cleanup removes the files that no version names together, as distributed Chroma deletes them: removed one
+    // after the other, each file costs a round trip on a network filesystem, and the compactor waits for all of them.
+    // Here two block files that no version names meet where they are removed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_cleanup_removes_its_files_together() {
         let root = tempfile::tempdir().unwrap();
@@ -8490,9 +8490,10 @@ mod tests {
         files
     }
 
-    // Chroma 1.5.9 and the single-node releases before SPANN delete a SPANN collection from the catalog and leave its
-    // files, with nothing that records the deletion: absence from the catalog alone never authorizes deleting files, as
-    // index_cleanup says of the indexes (sqlite/migrations/sysdb/00011), so the sweep leaves them, and those of the others.
+    // A server without SPANN on the single node, as Chroma 1.5.9, deletes a SPANN collection from the catalog and
+    // leaves its files, with nothing that records the deletion: absence from the catalog alone never authorizes
+    // deleting files, as index_cleanup says of the indexes (sqlite/migrations/sysdb/00011), so the sweep leaves them,
+    // and those of the others.
     #[tokio::test]
     async fn the_sweep_keeps_the_files_of_spann_segments_the_catalog_no_longer_has() {
         let root = tempfile::tempdir().unwrap();
@@ -8612,7 +8613,7 @@ mod tests {
 
     // As Chroma Cloud (go/pkg/sysdb/coordinator/model/collection_configuration.go): an HNSW update of a SPANN collection
     // fails, with its message, as a bad request where Chroma Cloud answers 500; a SPANN update applies, and an HNSW
-    // collection takes an HNSW update as before.
+    // collection takes an HNSW update.
     #[tokio::test]
     async fn an_hnsw_update_of_a_spann_collection_fails() {
         let root = tempfile::tempdir().unwrap();
@@ -8981,9 +8982,9 @@ mod tests {
         );
     }
 
-    // The same on an HNSW collection, for the attribution: run by hand, it prints what went otherwise.
+    // The same on an HNSW collection, for a comparison with SPANN: run by hand, it prints what went otherwise.
     #[test]
-    #[ignore = "a probe for the attribution, run by hand"]
+    #[ignore = "an HNSW comparison, run by hand"]
     fn hnsw_reads_during_writes_see_one_moment() {
         let wrong = on_a_large_stack(TestRuntime::FourWorkers, || {
             reads_during_writes(KnnIndex::Hnsw, 30)
@@ -9003,10 +9004,9 @@ mod tests {
     }
 
     // The tests whose futures come near the 2 MiB of the thread of a test in debug, or go past them, run as the tests of
-    // the compactor and of SPANN of Chroma do: on a thread of 8 MiB, with the runtime of their attribute, its threads of
-    // 8 MiB too. With Rust 1.99.1 the tests of reads during writes need 2.5 to 2.75 MiB there, the others 1.5 to
-    // 1.75 MiB; a_spann_flush_removes_the_versions_it_replaced, whose deepest point depends on the timing, went past the
-    // 2 MiB in the CI.
+    // the compactor and of SPANN do: on a thread of 8 MiB, with the runtime of their attribute, its threads of 8 MiB
+    // too. The tests of reads during writes go past 2 MiB in debug; a_spann_flush_removes_the_versions_it_replaced,
+    // whose deepest point depends on the timing, can go past them too.
     fn on_a_large_stack<F, Fut, T>(runtime: TestRuntime, test: F) -> T
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -9233,7 +9233,7 @@ mod tests {
     }
 
     // How long a stopped read and the writes around it may take, far below the busy timeout of SQLite: a write waits for
-    // the syncs of its files, and on the disk of Docker, with other tests syncing theirs, one took more than 10 s.
+    // the syncs of its files, which on a slow or shared disk can take more than 10 s.
     const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
     // The records of the collection of the stopped reads after the writes given: the ten of the add and one more for
@@ -11219,8 +11219,9 @@ mod tests {
         assert_eq!(fork_err.code(), ErrorCodes::NotFound);
     }
 
-    // The fork on a single node, as measured on Chroma Cloud: the records with all their fields, the configuration and
-    // the metadata of the collection, writes that stay on their side, one lineage for the fork count, and the errors.
+    // The fork on a single node answers as a fork on Chroma Cloud: the records with all their fields, the configuration
+    // and the metadata of the collection, writes that stay on their side, one lineage for the fork count, and the
+    // errors.
     #[tokio::test]
     async fn local_fork_copies_records_and_stays_independent() {
         let mut frontend = sqlite_frontend().await;
@@ -13159,8 +13160,8 @@ mod tests {
 
     // A query without a filter while a delete has been committed to SQLite and not yet applied to the index: the index
     // still holds the deleted records. The query answers as its snapshot of SQLite does, without them, and every record
-    // it gives has its document. Chroma 1.5.9 gives a record that it finds in the index and no longer in SQLite without
-    // its document; distributed Chroma, which excludes from a segment the records that its log deletes, does not.
+    // it gives has its document: a record found in the index and no longer in SQLite is not given, as distributed
+    // Chroma, which excludes from a segment the records that its log deletes, does not give it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_query_gives_no_record_without_its_document_while_a_delete_is_not_yet_in_the_index() {
         let mut frontend = sqlite_frontend().await;

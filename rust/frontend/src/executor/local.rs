@@ -61,16 +61,16 @@ pub struct LocalExecutor {
     // The tail of the log of each SPANN collection after its last flush, as a read last took it from SQLite, so that the
     // next read takes only the records written since (snapshot_files).
     recent_tails: RecentTails,
-    /// Test switch: a search of a SPANN collection runs all in its snapshot of SQLite, as before spann_search took it
-    /// in two moments, for the test that compares the answers of the two.
+    /// Test switch: a search of a SPANN collection runs all in its snapshot of SQLite, the reference for the test that
+    /// compares it with spann_search, which takes it in two moments.
     #[cfg(test)]
     pub(crate) search_in_one_snapshot: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// For tests: the rows that SQLite gave for the sparse leaves of the last search of a SPANN collection.
     #[cfg(test)]
     pub(crate) search_sparse_rows: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Test switch: a read of a SPANN collection takes its tail by the reference path, the whole tail read from the log,
-    /// materialized and searched by brute force, as today, for the oracle test that compares it with the default path.
-    /// Today the two are the same path; a faster tail (an index of the recent records) goes behind the default only.
+    /// materialized and searched by brute force, for the oracle test that compares it with the default path. A faster
+    /// default path must give the same answers.
     #[cfg(test)]
     pub(crate) spann_tail_reference: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -447,10 +447,10 @@ impl LocalExecutor {
             Ok::<_, ExecutorError>(reader)
         }
         .await;
-        // Only a read that backfilled, or could not pin or replay its instance, asks for a purge, as in Chroma 1.5.9, where
-        // a read after the first one does not reach the compactor: every write asks for one after its push (sqlite_log.rs), and a failed purge is asked
-        // again by the next write. A read of a replayed instance waits for no work of the compactor, which takes longer
-        // as the log grows and queues behind the backfills of the writes.
+        // Only a read that backfilled, or could not pin or replay its instance, asks for a purge: a read after the
+        // first one does not reach the compactor: every write asks for one after its push (sqlite_log.rs), and a failed
+        // purge is asked again by the next write. A read of a replayed instance waits for no work of the compactor,
+        // which takes longer as the log grows and queues behind the backfills of the writes.
         let purge_result = if backfilled || backfill_result.is_err() {
             let purge_log_msg = PurgeLogsMessage {
                 collection_id: collection_and_segment.collection.collection_id,
@@ -1592,7 +1592,8 @@ impl LocalExecutor {
         })
     }
 
-    // The search of a SPANN collection all in its snapshot of SQLite, as before spann_search took it in two moments.
+    // The search of a SPANN collection all in its snapshot of SQLite, the reference for spann_search, which takes it in
+    // two moments.
     #[cfg(test)]
     async fn spann_search_in_one_snapshot(
         &mut self,
@@ -1631,11 +1632,11 @@ impl LocalExecutor {
 
 // The opening of the record segment of a SPANN collection after each of its flushes, in the background, so that the next
 // read finds the roots of its blockfiles in memory: a flush puts in the cache the blocks it writes but not the roots, and
-// the first read after it loads them from the files (37 ms on a folder of Windows mounted in Docker). Only for a collection
+// the first read after it loads them from the files. Only for a collection
 // read since its previous flush, so that a collection that is only written never pushes out of the cache the roots of the
 // collections that are read. One opening at a time for each collection, of its last version: a flush during an opening
 // replaces the version that waits for it. An opening that fails, as on files that a later flush or a deletion removed,
-// is only logged. A read never waits for an opening, and opens what it does not find in memory, as before.
+// is only logged. A read never waits for an opening, and opens what it does not find in memory.
 // Distributed Chroma prefetches the record and the metadata segments at the start of each get instead
 // (rust/worker/src/execution/orchestration/get.rs), into a cache on disk: its compactor runs in another process.
 // The files of the record and the SPANN segments of the last flush of each collection that validate_spann_index read,

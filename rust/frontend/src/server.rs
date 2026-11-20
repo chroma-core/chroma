@@ -4236,7 +4236,7 @@ mod tests {
                 .unwrap()
         }
 
-        // Without the block, Chroma's answer: the two fields and nothing else.
+        // Without the block, the two fields and nothing else.
         let config = FrontendServerConfig::single_node_default();
         let answer = pre_flight_checks(config.clone()).await;
         let max_batch_size = answer["max_batch_size"].clone();
@@ -4291,7 +4291,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             response.json::<serde_json::Value>().await.unwrap()
         };
-        // Without a valid key, Chroma's answer.
+        // Without a valid key, the answer without the block.
         let chroma = pre_flight_checks(None).await;
         let max_batch_size = chroma["max_batch_size"].clone();
         assert_eq!(
@@ -4505,7 +4505,7 @@ mod tests {
         use utoipa::OpenApi;
         let openapi = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
         let schemas = &openapi["components"]["schemas"];
-        // The fields of Chroma stay required, the block is optional.
+        // max_batch_size and supports_base64_encoding stay required, the block is optional.
         assert_eq!(
             schemas["ChecklistResponse"]["required"],
             serde_json::json!(["max_batch_size", "supports_base64_encoding"])

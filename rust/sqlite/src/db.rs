@@ -41,14 +41,15 @@ impl SqliteDb {
     /// rollback journal the checkpoint does nothing. sqlx closes the idle connections, and those still taken when they
     /// come back, but its own wait can end before them, as it gives back a permit for each idle connection it closes,
     /// which held none (PoolInner::close of sqlx-core 0.8.6; sqlx 0.9.0 closes them all before it returns). Then a
-    /// connection alone to the file, which reads and closes: SQLite removes the log and its index at the close of the last connection, and the connections of the pool did not always leave
-    /// them so (on a file opened again, in 3 runs of 3 after a count).
+    /// connection alone to the file, which reads and closes: SQLite removes the log and its index at the close of the
+    /// last connection, and the connections of the pool do not always leave them so (on a file opened again, after a
+    /// count).
     pub async fn close(&self) {
         self.close_within(DEFAULT_CLOSE_GRACE).await
     }
 
     /// close, with the connections still taken waited for within the grace given: after it the database closes anyway,
-    /// with its log, which SQLite writes back at the next open, as with Chroma.
+    /// with its log, which SQLite writes back at the next open.
     pub async fn close_within(&self, grace: std::time::Duration) {
         if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&self.conn)

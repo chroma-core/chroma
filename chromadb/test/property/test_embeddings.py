@@ -1522,7 +1522,7 @@ def test_0dim_embedding_validation() -> None:
 
 
 @pytest.mark.not_on_single_node(
-    "(tracked) on a collection never written to, deletes of absent ids leave the version at 0, where "
+    "on a collection never written to, deletes of absent ids leave the version at 0, where "
     "distributed Chroma counts one"
 )
 def test_no_op_compaction(client: ClientAPI) -> None:

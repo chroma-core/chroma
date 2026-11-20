@@ -6,7 +6,7 @@ The single node, in process (`PersistentClient`, `EphemeralClient`) and as a ser
 
 The database is in WAL mode: a read does not wait for a write. A normal stop writes the log of the writes back into `chroma.sqlite3`, which is then the only file of SQLite. After a stop that is not normal, such as a kill, the log stays in `chroma.sqlite3-wal`: a copy of the data path needs it too, or start and stop the server once before the copy. Chroma 1.5.9 opens the data path as it is.
 
-SQLite keeps WAL to the processes of one machine. For a data path on a network filesystem (SMB, NFS), set `sqlitedb: journal_mode: delete`, the mode of Chroma; with Docker, `-e CHROMA_SQLITEDB__JOURNAL_MODE=delete`. In our tests, on an SMB share mounted by Docker with `vers=3.0`, Chroma 1.5.9 and the single node, in WAL and in delete, did not start without the mount option `nobrl`, and all of them worked with it.
+SQLite keeps WAL to the processes of one machine. For a data path on a network filesystem (SMB, NFS), set `sqlitedb: journal_mode: delete`, the rollback journal of SQLite; with Docker, `-e CHROMA_SQLITEDB__JOURNAL_MODE=delete`. On an SMB share mounted by Docker with `vers=3.0`, the server needs the mount option `nobrl`, in either journal mode.
 
 ## Moving data out of Chroma Cloud
 
@@ -29,7 +29,7 @@ The same command copies into Chroma 1.5.9.
 
 ## SPANN index
 
-Chroma Cloud indexes the dense vectors of a collection with SPANN, single-node Chroma with HNSW. The single node gives a collection that asks for SPANN a SPANN index too, with the server option `spann`, on by default; every other collection gets HNSW, as before.
+Chroma Cloud indexes the dense vectors of a collection with SPANN. The single node uses HNSW by default, and gives a collection that asks for SPANN a SPANN index, with the server option `spann`, on by default; every other collection gets HNSW.
 
 To turn it off, with a configuration file:
 
@@ -48,11 +48,11 @@ An environment variable also sets the option: `CHROMA_EXECUTOR__LOCAL__SPANN=fal
 
 `run --path` and the Python package in process (`PersistentClient`) have the option on and read no other option. A server or a client without a persistent data path gives every collection HNSW.
 
-- With the option on, a collection created with a SPANN configuration or schema gets a SPANN index; any other collection gets HNSW, as before.
-- With the option off, a SPANN request gets HNSW, as on single-node Chroma. A SPANN collection created before still answers reads; a write to it fails with `SPANN collections need the executor option spann`.
+- With the option on, a collection created with a SPANN configuration or schema gets a SPANN index; any other collection gets HNSW.
+- With the option off, a SPANN request gets HNSW. A SPANN collection created before still answers reads; a write to it fails with `SPANN collections need the executor option spann`.
 - A read of a SPANN collection that fails with an error that distributed Chroma retries reads again: at once after a NotFound, otherwise after the backoff of `executor: local: retry` (`factor`, `min_delay_ms`, `max_delay_ms`, `max_attempts`, `jitter`), by default that of distributed Chroma: 2.0, 100 ms, 5000 ms, 5 times, with jitter.
 - A write to a SPANN collection answers once its records are in the log and in SQLite, and reads see them at once. The server writes them to the files of the index later, as the compactor of distributed Chroma: every `compaction_interval_sec`, for the collections with at least `min_compaction_size` records after their last flush, or with one waiting at least `timeout_us`, at most `max_compaction_size` records per flush, and a flush that takes them all is followed by the next one at once. The options are under `local_compaction_manager:`, by default those of distributed Chroma except `max_compaction_size`: 10 s, 10 records, 50,000 records (distributed Chroma takes 10,000) and 86,400,000,000 µs (24 hours). With Docker, one variable per option, for example `-e CHROMA_LOCAL_COMPACTION_MANAGER__COMPACTION_INTERVAL_SEC=30`.
-- During a bulk load, the reads of a SPANN collection slow down until its records reach the files of the index: each read also goes through the records that wait for a flush, about 10 ms more for every 1,000 of them with 64 dimensions in our tests, more with larger vectors and documents. A lower `compaction_interval_sec` keeps them fewer.
+- During a bulk load, the reads of a SPANN collection slow down until its records reach the files of the index: each read also goes through the records that wait for a flush, so a read costs more as they grow, more with larger vectors and documents. A lower `compaction_interval_sec` keeps them fewer.
 - A search of a SPANN collection takes the `read_level` of distributed Chroma. `index_only` reads no log: it answers what the last flush holds, so it does not see the records written after it, answers the old version of a record updated after it, and can still find a record deleted after it. `index_and_bounded_wal` also reads the first `executor: local: bounded_wal_limit` records after the flush. Unlike distributed Chroma, filters and sparse ranks read the current data of the records: a filter judges an updated record by its new metadata and leaves out a deleted one. `get` and `query` have no read level, as in distributed Chroma.
 - A write to a SPANN collection whose log holds `log: sqlite: num_records_before_backpressure` records after its last flush, 100,000 by default as in distributed Chroma, is refused until a flush takes them, with the answer of distributed Chroma: 429, `log needs compaction before accepting more writes; please backoff exponentially and retry`. Unlike distributed Chroma, the answer also has the header `Retry-After`: the seconds, at least 1, until the end of the flushes that should take the log under the limit, estimated from the rounds of the compactor.
 - Chroma 1.5.9 opens a data path with SPANN collections and serves the other collections as before. A SPANN collection answers there with an error, 500: do not write to it with Chroma 1.5.9. Deleting it there works; the single node removes its files at the next startup.
@@ -61,7 +61,7 @@ An environment variable also sets the option: `CHROMA_EXECUTOR__LOCAL__SPANN=fal
 
 The conditional transactions of distributed Chroma work on the single node, on by default as on Chroma Cloud, with the same API and, except for the differences below, the same answers as Chroma Cloud: `collection.conditional()` reads records, buffers writes, and commits them only if no record it read or writes changed after its reads; otherwise the commit fails with `ConditionalWriteConflictError` (409), and the client retries with a new transaction. They work over HTTP and in process, with the Rust bindings.
 
-Reads and writes outside a transaction do not look at the log, and a collection that never uses them works as on Chroma 1.5.9. To turn them off:
+Reads and writes outside a transaction do not look at the log, and a collection that never uses them works as without transactions. To turn them off:
 
 ```yaml
 enable_transactions: false
@@ -70,7 +70,7 @@ enable_log_scouting: false
 
 With environment variables, `CHROMA_ENABLE_TRANSACTIONS=false` and `CHROMA_ENABLE_LOG_SCOUTING=false`.
 
-A commit checks the records written after its reads in the log of the collection. From its first conditional read or write, a collection keeps them for `log: sqlite: purge_cutoff_time_seconds` after they are written, by default 43,200 (12 hours), as distributed Chroma keeps its log, and purges them every `local_compaction_manager: purge_interval_sec`, by default 7,200 (2 hours). A collection that has used no transaction for that long, or since the server started, purges what it applied at once, as Chroma 1.5.9. A lower cutoff keeps the database file smaller.
+A commit checks the records written after its reads in the log of the collection. From its first conditional read or write, a collection keeps them for `log: sqlite: purge_cutoff_time_seconds` after they are written, by default 43,200 (12 hours), as distributed Chroma keeps its log, and purges them every `local_compaction_manager: purge_interval_sec`, by default 7,200 (2 hours). A collection that has used no transaction for that long, or since the server started, purges what it applied at once. A lower cutoff keeps the database file smaller.
 
 Differences from Chroma Cloud:
 
@@ -114,7 +114,7 @@ As distributed Chroma, the single node counts the failed flushes of a SPANN coll
 
 ## Clients
 
-A client that needs to know which server it talks to reads `GET /api/v2/pre-flight-checks`. The single node answers with the fields of Chroma 1.5.9 and adds a `server` block, for example:
+A client that needs to know which server it talks to reads `GET /api/v2/pre-flight-checks`. The single node answers with the usual fields and adds a `server` block, for example:
 
 ```json
 {"max_batch_size": 5461, "supports_base64_encoding": true, "server": {"name": "Chroma", "version": "1.4.4", "features": ["sparse_vector_index", "bm25", "search", "fork", "api_keys", "indexing_status", "attached_functions", "spann", "conditional_transactions"]}}
@@ -132,4 +132,4 @@ A client that needs to know which server it talks to reads `GET /api/v2/pre-flig
 - `spann`: SPANN indexes for the collections that ask for them, as on distributed Chroma; absent with `executor: local: spann: false`;
 - `conditional_transactions`: the conditional transactions of distributed Chroma; absent with `enable_transactions: false`.
 
-With [API keys](mintlify/guides/deploy/client-server-mode.mdx), only a request with a valid key gets the block. Chroma 1.5.9 and distributed Chroma do not send the block, and the clients of Chroma ignore it. `GET /api/v2/version` answers `1.0.0`, as Chroma does.
+With [API keys](mintlify/guides/deploy/client-server-mode.mdx), only a request with a valid key gets the block. Chroma 1.5.9 and distributed Chroma do not send the block, and clients that do not read it ignore it. `GET /api/v2/version` still answers `1.0.0`.

@@ -249,8 +249,8 @@ pub struct FunctionRunner {
 /// The collections whose synchronous functions failed their last run, with the time of their next try.
 pub type SyncRetries = Arc<Mutex<HashMap<CollectionUuid, tokio::time::Instant>>>;
 
-// The wait after the given failures in a row of the synchronous functions of a collection (Federico, 04/11: an
-// exponential backoff with jitter and a maximum, then as distributed Chroma): the first is the timer, each doubles, with
+// The wait after the given failures in a row of the synchronous functions of a collection, an exponential backoff with
+// jitter and a maximum: the first is the timer, each doubles, with
 // a jitter of up to as much again. At MAX_FAILURE_COUNT failures the functions stop, as distributed Chroma stops
 // compacting a collection after max_failure_count failures (scheduler.rs). The longest wait is 5 minutes, which a timer
 // of the default 10 s does not reach before the stop. The failures are those of the function in SQLite, which a run that
@@ -1122,8 +1122,8 @@ impl FunctionRunner {
     // (rust/worker/src/execution/orchestration/function_execution.rs): the records after the completion offset,
     // materialized against their state at it, or, for a function behind what the collection keeps of it, as its
     // backfill; then TryFinishAsyncAttachedFunctionInvocation, or FailAttachedFunction on an error, which after
-    // MAX_FAILURE_COUNT failures dead-letters it. The queue of the single node is the rows of attached_functions
-    // (Federico, 04/11), where distributed Chroma keeps a queue of its own.
+    // MAX_FAILURE_COUNT failures dead-letters it. The queue of the single node is the rows of attached_functions,
+    // where distributed Chroma keeps a queue of its own.
     async fn run_asynchronous(&self, window: FunctionWindow) -> Result<(), Box<dyn ChromaError>> {
         let input_id = window.input.collection.collection_id;
         let functions = self
@@ -1248,8 +1248,8 @@ impl FunctionRunner {
     // The records as they were at the completion offset, from the state kept before the applies after it: for each id,
     // the state before the first apply after the offset that touched it; those that did not exist then are left out.
     // The first apply of each id comes from one pass on the rows of the collection, then each of its rows from the
-    // primary key: a subquery for each row would read the rows of the collection once for each, which takes minutes
-    // once an asynchronous function lags behind tens of thousands of records.
+    // primary key: a subquery for each row would read the rows of the collection once for each, quadratic in the
+    // records an asynchronous function lags behind.
     async fn prior(
         &self,
         input_id: CollectionUuid,

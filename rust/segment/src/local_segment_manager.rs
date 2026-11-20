@@ -54,7 +54,7 @@ pub struct LocalSegmentManagerConfig {
     pub hnsw_index_pool_cache_config: CacheConfig,
     pub persist_path: Option<String>,
     /// The shortest time, in seconds, between two saves of a local HNSW index after its first one, whatever
-    /// `sync_threshold` says; 30 without it, and 0 saves at every threshold, as Chroma 1.5.9 does.
+    /// `sync_threshold` says; 0 without it, which saves at every threshold.
     #[serde(default)]
     pub hnsw_min_save_interval_seconds: Option<u64>,
     /// The limit, in MiB, of the memory that the cache of the blocks of the SPANN indexes holds; 256 without it, where the
@@ -371,8 +371,8 @@ impl Configurable<LocalSegmentManagerConfig> for LocalSegmentManager {
             None => None,
         };
         // The compactor forks the HNSW index of the centers with a provider of its own, so that a reader does not find
-        // the fork in its cache; the blocks it reads and writes go through the block cache of the readers, as one more
-        // copy of every block in memory held twice as much as an earlier version.
+        // the fork in its cache; the blocks it reads and writes go through the block cache of the readers, so that no
+        // block is held in memory twice.
         let compaction_spann_provider = match &config.persist_path {
             Some(persist_path) => {
                 let mut provider =
@@ -1058,9 +1058,9 @@ impl LocalSegmentManager {
     }
 
     /// The folders of the segments of SPANN collections that the catalog does not have and that no deletion recorded in
-    /// blockfile_cleanup, with the bytes of their files, which stay on the disk. A server that knows nothing of SPANN, as
-    /// Chroma 1.5.9 or a single-node release before SPANN, leaves them when it deletes a SPANN collection; a database file
-    /// put back from an older copy does not have the collections made after it, nor does a copy taken without its log.
+    /// blockfile_cleanup, with the bytes of their files, which stay on the disk. A server that knows nothing of SPANN
+    /// on the single node, as Chroma 1.5.9, leaves them when it deletes a SPANN collection; a database file put back
+    /// from an older copy does not have the collections made after it, nor does a copy taken without its log.
     pub async fn unknown_blockfile_segments(
         &self,
     ) -> Result<Vec<(std::path::PathBuf, u64)>, LocalSegmentManagerError> {
@@ -2136,7 +2136,7 @@ mod tests {
     }
 
     // hnsw_min_save_interval_seconds reaches the indexes that the manager opens: at 0, and without it, an index saves at
-    // every threshold, as Chroma 1.5.9 does; at 30 the save after the first waits for those seconds, and the position in
+    // every threshold; at 30 the save after the first waits for those seconds, and the position in
     // SQLite stays at the first one.
     #[tokio::test]
     async fn the_min_save_interval_of_the_config_reaches_the_indexes() {

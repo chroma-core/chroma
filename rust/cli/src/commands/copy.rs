@@ -490,7 +490,7 @@ impl Record {
     }
 }
 
-/// The tolerances of `np.allclose`, with which the tests of Chroma take an embedding read back as the one written
+/// The tolerances of `np.allclose`, with which the Python tests take an embedding read back as the one written
 /// (`_field_matches` in chromadb/test/property/invariants.py). HNSW with the cosine space keeps every embedding normalized,
 /// with its length, and gives back their product, whose last bit can change.
 const RELATIVE_TOLERANCE: f64 = 1e-5;
@@ -725,8 +725,8 @@ async fn create_on_target(
     target: &ChromaHttpClient,
     progress: &Progress,
 ) -> Result<ChromaCollection, ChromaHttpClientError> {
-    // Chroma refuses a schema together with the old settings hnsw:* in the metadata of a new collection. They arrive at
-    // the end of the copy, with the metadata of the collection.
+    // The server refuses a schema together with the old settings hnsw:* in the metadata of a new collection. They
+    // arrive at the end of the copy, with the metadata of the collection.
     let old_settings = metadata_of(source)
         .is_some_and(|metadata| metadata.keys().any(|key| key.starts_with("hnsw:")));
     let metadata = if source.schema().is_some() && old_settings {
@@ -1351,8 +1351,7 @@ async fn copy_collection(
 
 /// Writes a collection that the copy has just created on the target. If the copy cannot go on and no record of it was
 /// written, as when Chroma 1.5.9 refuses a sparse vector in the metadata, the copy deletes it, so that the next copy, or
-/// another way to copy it, starts from nothing. With one record in it, the collection stays. The copy command of Chroma
-/// leaves it.
+/// another way to copy it, starts from nothing. With one record in it, the collection stays.
 async fn write_new_collection(
     source: &ChromaCollection,
     target: &ChromaHttpClient,
@@ -1804,7 +1803,7 @@ mod tests {
             /// After this many writes, every add is refused with 501, as Chroma 1.5.9 refuses a sparse vector in the
             /// metadata.
             pub refuses_adds_after: Option<usize>,
-            /// The features of the server block of the pre-flight checks. Chroma has no block.
+            /// The features of the server block of the pre-flight checks. None: a server without the block.
             pub features: Option<Vec<String>>,
             pub reads: usize,
             pub reads_now: usize,
@@ -2090,8 +2089,8 @@ mod tests {
                 Some(embedding) if rebuilds => Some(as_the_index_gives_it(embedding)),
                 embedding => embedding.clone(),
             };
-            // As a get of Chroma (`GetResponse` from a `GetResult`): the URI of a record comes apart from its metadata, which
-            // leave the keys of Chroma.
+            // As a get of the server (`GetResponse` from a `GetResult`): the URI of a record comes apart from its
+            // metadata, which keep the other keys.
             let uri = |record: &Record| match record.metadata.as_ref()?.get(CHROMA_URI_KEY)? {
                 MetadataValue::Str(uri) => Some(uri.clone()),
                 _ => None,
@@ -2120,7 +2119,7 @@ mod tests {
         }
 
         /// An embedding as HNSW with the cosine space gives it back: `normalize_vector` and `getDataByLabel` in
-        /// hnswlib/hnswalg.h, of the hnswlib of Chroma 1.5.9 and of this version. The last bit of a number can change.
+        /// hnswlib/hnswalg.h. The last bit of a number can change.
         pub fn as_the_index_gives_it(embedding: &[f32]) -> Vec<f32> {
             let norm = embedding.iter().fold(0.0f32, |norm, x| norm + x * x);
             let length = norm.sqrt();
@@ -2128,7 +2127,7 @@ mod tests {
             embedding.iter().map(|x| x * inverse * length).collect()
         }
 
-        /// Chroma's answer, and the server block when the server has one.
+        /// The two fields, and the server block when the server has one.
         async fn pre_flight_checks(State(server): State<Shared>) -> Json<Value> {
             let mut checks = json!({"max_batch_size": 1000, "supports_base64_encoding": true});
             if let Some(features) = &server.lock().unwrap().features {
@@ -3225,7 +3224,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_embedding_that_the_index_of_the_target_gives_back_rounded_is_the_same() {
-        // As Chroma 1.5.9 gave back [1.0, 0.2, 0.5], copied from Chroma Cloud to a collection with the cosine space.
+        // As a server with HNSW gives back [1.0, 0.2, 0.5], copied from Chroma Cloud to a collection with the cosine
+        // space.
         assert_eq!(
             as_the_index_gives_it(&[1.0, 0.2, 0.5]),
             [1.0, f32::from_bits(0x3E4C_CCCC), 0.5]

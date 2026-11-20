@@ -162,7 +162,7 @@ class Settings(BaseSettings):  # type: ignore
     chroma_memory_limit_bytes: int = 0
     chroma_segment_cache_policy: Optional[str] = None
     # The shortest time, in seconds, between two saves of a local HNSW index after its first one, whatever
-    # hnsw:sync_threshold says: 0, the default, saves at every threshold, as Chroma 1.5.9 does, in the background
+    # hnsw:sync_threshold says: 0, the default, saves at every threshold, in the background
     # (single node).
     chroma_hnsw_min_save_interval_seconds: int = Field(default=0, ge=0)
     # The limit, in MiB, of the memory that the cache of the blocks of the SPANN indexes holds (single node).

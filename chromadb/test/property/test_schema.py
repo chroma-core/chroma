@@ -673,7 +673,7 @@ def _asks_for_spann(configuration: Any, schema: Any) -> bool:
 @multi_region_test
 @pytest.mark.not_on_single_node(
     "in cluster mode it expects SPANN for every new collection; the default index of the single node is HNSW, "
-    "as in Chroma 1.5.9, and the integration mode checks what it gives"
+    "and the integration mode checks what it gives"
 )
 @given(
     name=strategies.collection_name(),

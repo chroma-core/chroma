@@ -1977,7 +1977,7 @@ fn partition_ids(partition: &Chunk<LogRecord>) -> Vec<String> {
         .collect()
 }
 
-// Federico: «Ordine fisso». The partitions follow the first record of each id in the log, whatever the hashes of the ids:
+// The partitions follow the first record of each id in the log, whatever the hashes of the ids:
 // with the order of a HashMap, as distributed Chroma, this fails.
 #[test]
 fn partitions_follow_the_order_of_the_log() {
@@ -2133,7 +2133,7 @@ async fn a_flush_fails_when_any_of_its_stages_fails() {
 
 // As the scheduler of distributed Chroma (rust/worker/src/compactor/scheduler.rs): each failed flush counts one more
 // failure, a collection with max_failure_count of them is left out of the rounds, and on the single node a start of the
-// server sets every count back to 0 (Federico, 18/11).
+// server sets every count back to 0.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_collection_with_five_failed_flushes_is_left_out_until_a_restart() {
     let mut f = Fixture::new().await;

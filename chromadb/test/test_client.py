@@ -375,8 +375,8 @@ def test_a_second_client_on_a_folder_in_use_waits_then_is_refused() -> None:
 
 
 def test_a_persistent_client_saves_its_index_at_every_sync_threshold_by_default() -> None:
-    """With the default Settings, a PersistentClient saves the HNSW index of a collection at every hnsw:sync_threshold,
-    as Chroma 1.5.9: the position of its vector segment in max_seq_id follows the records written. The saves are written
+    """With the default Settings, a PersistentClient saves the HNSW index of a collection at every hnsw:sync_threshold:
+    the position of its vector segment in max_seq_id follows the records written. The saves are written
     in the background, so the position is waited for, up to 10 s."""
     if os.environ.get("CHROMA_INTEGRATION_TEST_ONLY"):
         pytest.skip("Integration test only")

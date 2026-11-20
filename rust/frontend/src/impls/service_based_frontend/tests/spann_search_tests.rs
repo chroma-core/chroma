@@ -1,5 +1,5 @@
 // The Search API on a SPANN collection, with the search in two moments (SQLite in its snapshot, then the files) against
-// the search that does all of it in one snapshot of SQLite, as before: the same searches on the same collection answer
+// the reference search that does all of it in one snapshot of SQLite: the same searches on the same collection answer
 // the same records, in the same order, with the same documents, embeddings, metadata and scores.
 
 use super::*;

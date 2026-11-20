@@ -250,7 +250,7 @@ impl Collection {
     /// the configuration from the existing schema to keep both representations consistent.
     pub fn reconcile_schema_for_read(&mut self) -> Result<(), SchemaError> {
         if let Some(schema) = self.schema.as_ref() {
-            // A collection on the disk, with its HNSW settings checked as Chroma 1.5.9 checked them.
+            // A collection on the disk, with its HNSW settings checked as a stored collection (validate_persisted).
             self.config = InternalCollectionConfiguration::from_persisted_schema(schema)
                 .map_err(|reason| SchemaError::InvalidSchema { reason })?;
         } else {

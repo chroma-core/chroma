@@ -35,7 +35,8 @@ pub struct SqliteDBConfig {
     // If unspecified, then the database is in memory only
     pub url: Option<String>,
     /// The journal mode of the database file: wal, the default, or delete. With WAL a read does not wait for a write;
-    /// delete, the mode of Chroma, is for a data path on a network filesystem (SMB, NFS), where SQLite cannot use WAL.
+    /// delete, the rollback journal, is for a data path on a network filesystem (SMB, NFS), where SQLite cannot use
+    /// WAL.
     #[serde(default)]
     pub journal_mode: JournalMode,
 }
@@ -54,7 +55,7 @@ impl Default for SqliteDBConfig {
 /// The journal mode of the SQLite database file
 /// - Wal: the log of the writes in a file of its own, chroma.sqlite3-wal, which a normal stop writes back into the
 ///   database; reads go on during a write
-/// - Delete: a rollback journal for each write, as Chroma
+/// - Delete: a rollback journal for each write, the default of SQLite
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "pyo3", pyclass(eq, eq_int))]
 #[serde(rename_all = "lowercase")]
@@ -125,7 +126,7 @@ async fn sync_existing(path: &Path) -> std::io::Result<()> {
             Ok(f) => f.sync_all().await?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             // A file that the process cannot write, as one restored read-only: Windows cannot sync it, and SQLite only
-            // reads it. Chroma 1.5.9, which synced nothing, opened it.
+            // reads it, so the open goes on without the sync.
             #[cfg(windows)]
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {}
             Err(err) => return Err(err),
@@ -178,7 +179,7 @@ impl Configurable<SqliteDBConfig, SqliteCreationError> for SqliteDb {
             }
             // A database copied in just before the start (a restore with cp) can still be only in the page cache. In WAL
             // the writes go to the log and the database file is not written again until a checkpoint, so a power cut
-            // after the start loses it, with every collection; with the rollback journal of Chroma each write rewrote
+            // after the start loses it, with every collection; with a rollback journal each write rewrote
             // and synced it. The files there are and their folder are synced at the open.
             sync_existing(path).await?;
             let journal_mode = match config.journal_mode {
@@ -448,7 +449,7 @@ mod tests {
         db.close().await;
     }
 
-    // journal_mode delete keeps the rollback journal of Chroma, for a data path on a network filesystem.
+    // journal_mode delete keeps a rollback journal, for a data path on a network filesystem.
     #[tokio::test]
     async fn a_database_file_keeps_a_rollback_journal_when_asked() {
         let (dir, _, db) = database_file(JournalMode::Delete).await;
@@ -583,8 +584,8 @@ mod tests {
         first.close().await;
     }
 
-    // The sync at the open of a database file that the process cannot write, as one restored read-only: Chroma 1.5.9,
-    // which did not sync, opened it, so the sync does not stop the open.
+    // The sync at the open of a database file that the process cannot write, as one restored read-only, does not stop
+    // the open.
     #[tokio::test]
     async fn a_database_file_opened_again_that_cannot_be_written_is_not_refused_by_the_sync() {
         let (_dir, path, db) = database_file(JournalMode::default()).await;

@@ -383,7 +383,7 @@ mod tests {
         assert!(LocalStorage::folder_synced(Ok(())).is_ok());
     }
 
-    // The files of a key get the permissions of std::fs::write, as before the writes went through a temporary file.
+    // The files of a key get the permissions of std::fs::write, 0666 less the umask.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_key_gets_the_permissions_of_a_plain_write() {

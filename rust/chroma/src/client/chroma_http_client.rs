@@ -730,8 +730,8 @@ impl ChromaHttpClient {
         .await
     }
 
-    /// What the server says it has beyond the single node of Chroma, such as `spann`: the `features` of the `server`
-    /// block of `/api/v2/pre-flight-checks`. Chroma does not send that block, and says nothing.
+    /// What the server says it has that not every server has, such as `spann`: the `features` of the `server` block
+    /// of `/api/v2/pre-flight-checks`. A server without that block says nothing.
     pub async fn server_features(&self) -> Result<Vec<String>, ChromaHttpClientError> {
         let checks: serde_json::Value = self
             .send_read_only::<(), (), _>(
@@ -1626,7 +1626,7 @@ mod tests {
                 r#"{"max_batch_size":100,"supports_base64_encoding":true,"server":{"name":"Chroma","version":"1.0.0","features":["search","spann"]}}"#,
                 vec!["search", "spann"],
             ),
-            // Chroma's answer.
+            // A server without the block.
             (
                 r#"{"max_batch_size":100,"supports_base64_encoding":true}"#,
                 vec![],

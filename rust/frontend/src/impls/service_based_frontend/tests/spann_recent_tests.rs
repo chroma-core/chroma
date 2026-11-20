@@ -696,7 +696,7 @@ async fn add_rings(frontend: &mut ServiceBasedFrontend, collection_id: Collectio
         .unwrap();
 }
 
-// Federico (3/11), option (a): records of equal score keep the order of their offset ids, as distributed Chroma, and a
+// Records of equal score keep the order of their offset ids, as in distributed Chroma, and a
 // flush gives the new records their offset ids in the order of the log, as a read of the tail does: the same query
 // answers the records of a ring in the same order before and after a flush that runs in several partitions at once.
 // With the partitions materialized at once, as distributed Chroma, the order of the ids goes with that of the tasks.

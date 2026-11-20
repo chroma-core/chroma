@@ -92,7 +92,7 @@ pub struct SqliteLogConfig {
     /// that a commit can still check the records written after its reads: as the garbage collector of distributed Chroma
     /// keeps the log down to the versions of the last relative_cutoff_time_seconds, with the value of
     /// rust/garbage_collector/garbage_collector_config.yaml (12 hours). The other collections purge what they applied at
-    /// once, as Chroma 1.5.9.
+    /// once.
     #[serde(default = "SqliteLogConfig::default_purge_cutoff_time_seconds")]
     pub purge_cutoff_time_seconds: u64,
 }

@@ -55,8 +55,8 @@ pub struct DistributedExecutorConfig {
 #[derive(Deserialize, Clone, Serialize, Debug)]
 pub struct LocalExecutorConfig {
     /// Collections whose configuration or schema asks for SPANN get a SPANN index, as on distributed Chroma and Chroma
-    /// Cloud, instead of HNSW; the other collections get HNSW. On by default; off, a SPANN request gets HNSW, as on
-    /// single-node Chroma. Without a persistent data path, every collection gets HNSW.
+    /// Cloud, instead of HNSW; the other collections get HNSW. On by default; off, a SPANN request gets HNSW.
+    /// Without a persistent data path, every collection gets HNSW.
     #[serde(default = "default_spann")]
     pub spann: bool,
     /// How a read of a SPANN collection reads again after an error that distributed Chroma retries, as the retry of the

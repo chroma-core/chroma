@@ -235,11 +235,10 @@ impl Default for HnswConfiguration {
 }
 
 impl InternalHnswConfiguration {
-    /// The checks of Chroma 1.5.9 on the HNSW settings of a collection already on the disk, the minimums of
-    /// sync_threshold and batch_size, and one more: max_neighbors of 2 or more, as an index with 1 gives wrong
-    /// neighbours (on Chroma 1.5.9 too, which opens it). Chroma 1.5.9 accepted settings outside the bounds that Chroma
-    /// #7825 put on requests, and reads its collections again; so does the single node. The bounds stay on the
-    /// settings that a request sends.
+    /// The checks on the HNSW settings of a collection already on the disk: the minimums of sync_threshold and
+    /// batch_size, and max_neighbors of 2 or more, as an index with 1 gives wrong neighbours. Collections stored before
+    /// the bounds that Chroma #7825 put on requests may have settings outside them, as Chroma 1.5.9 accepted them, and
+    /// they are still read. The bounds stay on the settings that a request sends.
     pub fn validate_persisted(&self) -> Result<(), validator::ValidationErrors> {
         #[derive(Validate)]
         struct Persisted {

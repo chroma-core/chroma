@@ -76,7 +76,7 @@ fn override_default_config_with_args(args: RunArgs) -> Result<FrontendServerConf
         config.listen_address = host;
     }
 
-    // As `chroma run` in Chroma 0.5, the API keys come from the environment.
+    // As in the Python server, the API keys come from the environment.
     if let Ok(path) = std::env::var("CHROMA_SERVER_AUTHN_CREDENTIALS_FILE") {
         config.server_authn_credentials_file = Some(path);
     }
@@ -94,7 +94,7 @@ fn override_default_config_with_args(args: RunArgs) -> Result<FrontendServerConf
     Ok(config)
 }
 
-/// The `server` block of `/api/v2/pre-flight-checks`: what this server has beyond the single node of Chroma 1.5.9.
+/// The `server` block of `/api/v2/pre-flight-checks`: what this server has that not every server has.
 /// spann when the server gives SPANN to the collections that ask for it: its local executor has the option on, and the
 /// server always has a data path. conditional_transactions when the server takes them: enable_transactions on.
 pub(crate) fn server_info(config: &FrontendServerConfig) -> ServerInfo {
