@@ -373,7 +373,7 @@ impl Configurable<LocalSegmentManagerConfig> for LocalSegmentManager {
         };
         // The compactor forks the HNSW index of the centers with a provider of its own, so that a reader does not find
         // the fork in its cache; the blocks it reads and writes go through the block cache of the readers, as one more
-        // copy of every block in memory held twice as much as 1.0.0-preview.4.
+        // copy of every block in memory held twice as much as an earlier version.
         let compaction_spann_provider = match &config.persist_path {
             Some(persist_path) => {
                 let mut provider =

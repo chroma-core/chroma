@@ -4251,7 +4251,7 @@ mod tests {
         let mut config = config;
         config.server_info = Some(ServerInfo {
             name: "Chroma".to_string(),
-            version: "1.0.0-preview.2".to_string(),
+            version: "1.4.4".to_string(),
             features: vec!["sparse_vector_index".to_string(), "fork".to_string()],
         });
         assert_eq!(
@@ -4261,7 +4261,7 @@ mod tests {
                 "supports_base64_encoding": true,
                 "server": {
                     "name": "Chroma",
-                    "version": "1.0.0-preview.2",
+                    "version": "1.4.4",
                     "features": ["sparse_vector_index", "fork"],
                 },
             })
@@ -4274,7 +4274,7 @@ mod tests {
         config.server_authn_credentials = Some("key-a".to_string());
         config.server_info = Some(ServerInfo {
             name: "Chroma".to_string(),
-            version: "1.0.0-preview.2".to_string(),
+            version: "1.4.4".to_string(),
             features: vec!["api_keys".to_string()],
         });
         let auth = crate::token_auth::TokenAuthentication::from_config(&config)
@@ -4307,7 +4307,7 @@ mod tests {
                 "supports_base64_encoding": true,
                 "server": {
                     "name": "Chroma",
-                    "version": "1.0.0-preview.2",
+                    "version": "1.4.4",
                     "features": ["api_keys"],
                 },
             })

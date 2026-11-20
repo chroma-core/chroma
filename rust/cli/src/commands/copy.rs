@@ -2688,7 +2688,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn resume_fills_the_pages_missing_in_the_middle() {
-        // What the copy of 1.0.0-preview.5 leaves, writing its pages out of order.
+        // What an earlier version of the copy leaves, writing its pages out of order.
         let (source, _source_server, target, target_server) =
             source_and_target(records(0..500)).await;
         let mut there = records(0..100);
