@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 use crate::{DatabaseOrTopology, FlushCompactionError, GetCollectionsOptions, SqliteSysDbConfig};
 use async_trait::async_trait;
 use chroma_config::registry::Registry;

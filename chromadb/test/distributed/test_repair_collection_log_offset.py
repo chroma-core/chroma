@@ -1,4 +1,3 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 # Add some records, wait for compaction, then roll back the log offset.
 # Poll the log for up to 240s to see if the offset gets repaired.
 

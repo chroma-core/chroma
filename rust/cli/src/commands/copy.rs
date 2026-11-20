@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 use crate::commands::browse::BrowseError;
 use crate::commands::db::get_db_name;
 use crate::commands::install::InstallError;

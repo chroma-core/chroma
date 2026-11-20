@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 // Defines 17 standard error codes based on the error codes defined in the
 // gRPC spec. https://grpc.github.io/grpc/core/md_doc_statuscodes.html
 // Custom errors can use these codes in order to allow for generic handling

@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 use super::*;
 use chroma_log::{
     local_compaction_manager::LocalCompactionManagerConfig, sqlite_log::SqliteLog, Log,

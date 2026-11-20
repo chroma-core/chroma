@@ -1,4 +1,3 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 httpx>=0.27.0
 numpy >= 1.22.5
 opentelemetry-api>=1.45.2; python_version >= "3.10"

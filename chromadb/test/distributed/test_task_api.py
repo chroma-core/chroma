@@ -1,7 +1,3 @@
-# Changed from the original Chroma file: against the single-node server, _wait_for_wqs_failure_count reads the failure count of an
-# asynchronous function in the SQLite database of the server, given by CHROMA_SQLITE_PATH; without it, as against
-# distributed Chroma, in workqueue_state.parquet on MinIO, as the original does. See the git history for the changes
-# and their authors.
 """
 Integration test for Chroma's Task API
 

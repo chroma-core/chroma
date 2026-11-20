@@ -1,4 +1,3 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 import logging
 import pytest
 from unittest.mock import MagicMock

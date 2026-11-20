@@ -1,4 +1,3 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 from typing import Dict, Optional, Tuple
 from overrides import overrides
 from hypothesis.stateful import (

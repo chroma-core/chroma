@@ -1,4 +1,3 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 # Add up to 2M records until the log-is-full message is seen.
 
 import threading

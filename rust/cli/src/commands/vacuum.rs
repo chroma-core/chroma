@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 use crate::terminal::{SystemTerminal, Terminal};
 use crate::utils::CliError;
 use chroma_config::registry::Registry;

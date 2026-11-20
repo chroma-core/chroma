@@ -1,4 +1,3 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 FROM python:3.11-slim-bookworm AS builder
 ARG REBUILD_HNSWLIB
 ARG PROTOC_VERSION=31.1

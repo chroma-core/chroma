@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 #![recursion_limit = "256"]
 mod client;
 mod commands;

@@ -1,4 +1,3 @@
-// Changed from the original Chroma file; see the git history for the changes and their authors.
 use std::{path::Path, time::Duration};
 
 use crate::db::{SqliteCreationError, SqliteDb};

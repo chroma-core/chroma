@@ -1,5 +1,4 @@
 # syntax=docker/dockerfile:1
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 
 # ============================================================================
 # chef: shared toolchain base (rust + protoc + cargo-chef).
