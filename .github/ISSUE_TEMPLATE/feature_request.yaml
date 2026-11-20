@@ -1,6 +1,5 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 name: 🚀 Feature request
-description: Suggest an idea for VecturaDB
+description: Suggest an idea for Chroma
 title: "[Feature Request]: "
 labels: ["enhancement"]
 body:
@@ -37,7 +36,7 @@ body:
       options:
         - nice to have
         - would make my life easier
-        - i cannot use VecturaDB without it
+        - i cannot use Chroma without it
     validations:
       required: true
   - type: textarea

@@ -1,6 +1,5 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 name: 🐛 Bug Report
-description: File a bug report to help us improve VecturaDB
+description: File a bug report to help us improve Chroma
 title: "[Bug]: "
 labels: ["bug", "triage"]
 # assignees:
@@ -23,8 +22,8 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Your VecturaDB, Python, and OS versions, how you run VecturaDB (Python package, Docker image or CLI), and whatever else you think relevant. Check that you have [the latest release](https://github.com/VecturaDB/VecturaDB/releases).
-      placeholder: VecturaDB <version>, Python 3.12, macOS 15, Docker image
+      description: Your Chroma, Python, and OS versions, as well as whatever else you think relevant. Check that you have [the latest Chroma](https://github.com/chroma-core/chroma/pkgs/container/chroma) as we are a fast moving pre v1.0 project.
+      placeholder: Chroma v0.3.22, Python 3.9.6, MacOS 12.5
 #       value: "A bug happened!"
     validations:
       required: true

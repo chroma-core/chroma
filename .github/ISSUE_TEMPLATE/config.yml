@@ -1,2 +1,5 @@
-# Changed from the original Chroma file; see the git history for the changes and their authors.
 blank_issues_enabled: true
+contact_links:
+  - name: 🤷🏻‍♀️ Questions
+    url: https://discord.com/invite/MMeYNTmh3x
+    about: Interact with the Chroma community here by asking for help, discussing and more!
