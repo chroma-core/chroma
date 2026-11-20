@@ -4596,7 +4596,7 @@ dependencies = [
 [[package]]
 name = "hnswlib"
 version = "0.8.2"
-source = "git+https://github.com/chroma-core/hnswlib.git?rev=1cda92c3c692b93dd6f9a4350366e3e6353d8d27#1cda92c3c692b93dd6f9a4350366e3e6353d8d27"
+source = "git+https://github.com/chroma-core/hnswlib.git?rev=0d28033c8fd0621b0ecf38c46ca7caa26368f729#0d28033c8fd0621b0ecf38c46ca7caa26368f729"
 dependencies = [
  "cc",
  "thiserror 1.0.69",
