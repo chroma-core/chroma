@@ -1,5 +1,3 @@
-# Changed by VecturaDB contributors for the VecturaDB branding.
-# Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 import orjson
 import logging
 from typing import Any, Dict, Mapping, Optional, cast, Tuple, List
@@ -103,7 +101,7 @@ class FastAPI(BaseHTTPClient, ServerAPI):
         self._header["User-Agent"] = (
             "Chroma Python Client v"
             + __version__
-            + " (https://github.com/VecturaDB/VecturaDB)"
+            + " (https://github.com/chroma-core/chroma)"
         )
 
         if self._header is not None:

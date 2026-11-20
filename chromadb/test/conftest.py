@@ -110,7 +110,7 @@ is_spann_disabled_mode = (
 
 
 def spann_honored(client: Any) -> bool:
-    """Whether a collection that asks for SPANN gets it. VecturaDB: the single node in process, the Rust bindings,
+    """Whether a collection that asks for SPANN gets it. The single node in process, the Rust bindings,
     gives SPANN to it when the client has a data path, and HNSW without one. A server says `spann` among the features
     of the server block of its pre-flight checks when it gives SPANN; Chroma 1.5.9 has no server block.
     """
@@ -134,7 +134,7 @@ def _server_features(host: str, port: int, ssl: bool) -> Tuple[str, ...]:
     return tuple((checks.get("server") or {}).get("features") or [])
 
 
-# The features that the server of VecturaDB declares (server_info in rust/cli/src/commands/run.rs) and that the Rust
+# The features that the single-node server declares (server_info in rust/cli/src/commands/run.rs) and that the Rust
 # bindings in process have too, with the same code: in process there are no pre-flight checks to ask.
 IN_PROCESS_FEATURES = (
     "sparse_vector_index",
@@ -1003,7 +1003,7 @@ class ClientFactories:
             self._created_clients.append(client)  # type: ignore
             return client
 
-        # On VecturaDB one program at a time uses a data folder, and a second system of the process on it would be a
+        # On the single node one program at a time uses a data folder, and a second system of the process on it would be a
         # second program: when a client of the test has already opened the folder, the admin client takes that opening,
         # as an AdminClient with the same settings does.
         identifier = SharedSystemClient._get_identifier_from_settings(self._system.settings)
@@ -1230,12 +1230,12 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line(
         "markers",
-        "not_on_single_node(reason): in cluster mode against the single node of VecturaDB, skip the test with the reason",
+        "not_on_single_node(reason): in cluster mode against the single-node server, skip the test with the reason",
     )
 
 
 def cluster_server_is_single_node() -> bool:
-    """In cluster mode, whether the server of CHROMA_SERVER_HOST is the single node of VecturaDB: it lists its features
+    """In cluster mode, whether the server of CHROMA_SERVER_HOST is the single-node server: it lists its features
     in the server block of its pre-flight checks, which distributed Chroma does not have."""
     if NOT_CLUSTER_ONLY:
         return False
@@ -1244,7 +1244,7 @@ def cluster_server_is_single_node() -> bool:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: List[pytest.Item]) -> None:
-    """In cluster mode against the single node of VecturaDB, the tests marked `not_on_single_node` are skipped with
+    """In cluster mode against the single-node server, the tests marked `not_on_single_node` are skipped with
     their reason: they need the infrastructure of distributed Chroma, expect what distributed Chroma does where the
     single node differs, or fail for a difference that is tracked."""
     if not cluster_server_is_single_node():

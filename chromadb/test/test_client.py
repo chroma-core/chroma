@@ -332,7 +332,7 @@ def test_client_close_idempotent() -> None:
 
 
 def test_a_second_client_on_a_folder_in_use_waits_then_is_refused() -> None:
-    """One program at a time uses a data folder (VecturaDB): a second client on a folder that another holds waits
+    """One program at a time uses a data folder (single node): a second client on a folder that another holds waits
     30 s, while the other threads of the program go on, then is refused with the folder in its message. Once the
     folder is free, a new client opens it."""
     if os.environ.get("CHROMA_INTEGRATION_TEST_ONLY"):

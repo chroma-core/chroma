@@ -8491,7 +8491,7 @@ mod tests {
         files
     }
 
-    // Chroma 1.5.9 and the VecturaDB releases before SPANN delete a SPANN collection from the catalog and leave its
+    // Chroma 1.5.9 and the single-node releases before SPANN delete a SPANN collection from the catalog and leave its
     // files, with nothing that records the deletion: absence from the catalog alone never authorizes deleting files, as
     // index_cleanup says of the indexes (sqlite/migrations/sysdb/00011), so the sweep leaves them, and those of the others.
     #[tokio::test]

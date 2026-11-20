@@ -2122,7 +2122,7 @@ mod tests {
         }
 
         /// An embedding as HNSW with the cosine space gives it back: `normalize_vector` and `getDataByLabel` in
-        /// hnswlib/hnswalg.h, of the hnswlib of Chroma 1.5.9 and of VecturaDB. The last bit of a number can change.
+        /// hnswlib/hnswalg.h, of the hnswlib of Chroma 1.5.9 and of this version. The last bit of a number can change.
         pub fn as_the_index_gives_it(embedding: &[f32]) -> Vec<f32> {
             let norm = embedding.iter().fold(0.0f32, |norm, x| norm + x * x);
             let length = norm.sqrt();
@@ -3151,7 +3151,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn where_the_target_does_not_hold_spann_its_hnsw_is_the_same_collection() {
-        // Chroma 1.5.9 says nothing of itself, and VecturaDB 1.0.0-preview.5 does not say spann.
+        // Chroma 1.5.9 says nothing of itself, and a server can list features without spann.
         for features in [None, Some(vec!["search".to_string()])] {
             let (source, source_server, target, target_server) =
                 source_and_target(records(0..150)).await;

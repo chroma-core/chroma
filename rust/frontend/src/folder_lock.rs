@@ -27,7 +27,7 @@ const RETRY: Duration = Duration::from_millis(200);
 #[derive(Debug, Error)]
 pub enum FolderLockError {
     #[error(
-        "The data folder {folder} is in use by another VecturaDB program, after {waited} s of wait: one program at a \
+        "The data folder {folder} is in use by another Chroma program, after {waited} s of wait: one program at a \
          time uses a data folder, a server or an embedded client. To use the data from several processes, run a server \
          on the folder and connect to it."
     )]

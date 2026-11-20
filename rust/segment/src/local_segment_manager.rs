@@ -1060,7 +1060,7 @@ impl LocalSegmentManager {
 
     /// The folders of the segments of SPANN collections that the catalog does not have and that no deletion recorded in
     /// blockfile_cleanup, with the bytes of their files, which stay on the disk. A server that knows nothing of SPANN, as
-    /// Chroma 1.5.9 or a VecturaDB release before SPANN, leaves them when it deletes a SPANN collection; a database file
+    /// Chroma 1.5.9 or a single-node release before SPANN, leaves them when it deletes a SPANN collection; a database file
     /// put back from an older copy does not have the collections made after it, nor does a copy taken without its log.
     pub async fn unknown_blockfile_segments(
         &self,

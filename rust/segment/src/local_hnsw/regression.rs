@@ -1432,8 +1432,8 @@ async fn a_journal_newer_than_the_position_in_sqlite_is_applied() {
     assert_journal_fixture_recovers(&root, &sqlite, &collection, &segment, tail).await;
 }
 
-// The round trip with Chroma 1.5.9: VecturaDB stopped in the middle of a save leaves its journal; Chroma 1.5.9 opens the
-// folder, applies the log past it and saves the files and the ID map with no journal. Back on VecturaDB the journal is
+// The round trip with Chroma 1.5.9: this version stopped in the middle of a save leaves its journal; Chroma 1.5.9 opens the
+// folder, applies the log past it and saves the files and the ID map with no journal. Back on this version the journal is
 // older than the files: it is discarded, not applied over them, and the record of 1.5.9 stays.
 #[tokio::test]
 async fn a_journal_older_than_files_saved_by_chroma_1_5_9_is_discarded() {

@@ -86,7 +86,7 @@ def clear_shared_system_cache() -> Generator[None, None, None]:
 def saving_at_every_threshold(settings: Settings) -> Settings:
     """The settings with a save of the index at every hnsw:sync_threshold, as Chroma 1.5.9 makes them, for the tests
     that count those saves or the log they leave, whatever the default of chroma_hnsw_min_save_interval_seconds:
-    after its first save, VecturaDB saves an index at most every that many seconds."""
+    after its first save, the single node saves an index at most every that many seconds."""
     return settings.model_copy(update={"chroma_hnsw_min_save_interval_seconds": 0})
 
 
@@ -263,7 +263,7 @@ def test_sync_threshold(settings: Settings) -> None:
 
 
 def copy_of_the_folder(folder: str) -> str:
-    """A copy of a data folder that another process holds, as its disk has it now: on VecturaDB one program at a time
+    """A copy of a data folder that another process holds, as its disk has it now: on the single node one program at a time
     uses a data folder. The database through the backup of SQLite, a snapshot under its locks; the folders of the
     segments as they are, with no save of the index in the background at that moment; not the lock of the folder."""
     copy = tempfile.mkdtemp()

@@ -1,5 +1,3 @@
-# Changed by VecturaDB contributors for the VecturaDB branding.
-# Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 import functools
 from typing import (
     TYPE_CHECKING,
@@ -793,7 +791,7 @@ class CollectionCommon(Generic[ClientT]):
         if self._embedding_function is None:
             raise ValueError(
                 "You must provide an embedding function to compute embeddings."
-                "https://vecturadb.org"
+                "https://docs.trychroma.com/guides/embeddings"
             )
         if is_query:
             return self._embedding_function.embed_query(input=input)

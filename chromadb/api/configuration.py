@@ -1,5 +1,3 @@
-# Changed by VecturaDB contributors for the VecturaDB branding.
-# Copyright VecturaDB contributors. Licensed under the Apache License, Version 2.0.
 from abc import abstractmethod
 import json
 from overrides import override
@@ -323,7 +321,7 @@ class HNSWConfigurationInternal(ConfigurationInternal):
 # about that and instead get a clean constructor with default arguments.
 class HNSWConfigurationInterface(HNSWConfigurationInternal):
     """HNSW index configuration parameters.
-    See https://vecturadb.org for more information.
+    See https://docs.trychroma.com/guides#changing-the-distance-function for more information.
     """
 
     def __init__(

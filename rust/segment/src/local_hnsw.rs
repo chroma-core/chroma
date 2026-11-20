@@ -164,7 +164,7 @@ async fn get_current_seq_id(
 // The journal of a save cut by a stop, before anything reads the files of the index in index_folder: applied when it is
 // the last save of the index, and discarded when the files were saved after it by a program that writes no journal, as
 // Chroma 1.5.9 opening the same folder. The journal carries the ID map of its save, with the log position it publishes;
-// VecturaDB moves the position of the segment in SQLite only after that save, so its own journal always reaches the
+// this version moves the position of the segment in SQLite only after that save, so its own journal always reaches the
 // position in SQLite. A journal that stops before it is older than the files: applying it would put back records that
 // the log already replayed past.
 async fn apply_journals_newer_than_data(

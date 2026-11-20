@@ -478,7 +478,7 @@ def log_size_below_max(
 
     if has_collection_mutated:
         # A write returns before the save of the index that it started in the background, and before the purge of the
-        # log that comes after that save (VecturaDB): the log is read once both are done.
+        # log that comes after that save (single node): the log is read once both are done.
         wait = getattr(system.instance(ServerAPI), "_wait_for_hnsw_save", None)
         if wait is not None:
             for collection in collections:
