@@ -2135,7 +2135,7 @@ mod tests {
             let mut checks = json!({"max_batch_size": 1000, "supports_base64_encoding": true});
             if let Some(features) = &server.lock().unwrap().features {
                 checks["server"] =
-                    json!({"name": "VecturaDB", "version": "test", "features": features});
+                    json!({"name": "Chroma", "version": "test", "features": features});
             }
             Json(checks)
         }

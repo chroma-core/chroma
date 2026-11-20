@@ -118,7 +118,7 @@ pub(crate) fn server_info(config: &FrontendServerConfig) -> ServerInfo {
         features.push("conditional_transactions".to_string());
     }
     ServerInfo {
-        name: "VecturaDB".to_string(),
+        name: "Chroma".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         features,
     }

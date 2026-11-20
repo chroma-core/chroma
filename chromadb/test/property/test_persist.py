@@ -277,7 +277,7 @@ def copy_of_the_folder(folder: str) -> str:
             database.backup(backup)
             backup.close()
             database.close()
-        elif not entry.startswith("chroma.sqlite3-") and entry != "vecturadb.lock":
+        elif not entry.startswith("chroma.sqlite3-") and entry != "chroma.lock":
             shutil.copy2(source, os.path.join(copy, entry))
     return copy
 

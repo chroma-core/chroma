@@ -205,7 +205,7 @@ pub struct ChecklistResponse {
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct ServerInfo {
-    /// The name of the server, such as `VecturaDB`.
+    /// The name of the server, such as `Chroma`.
     pub name: String,
     /// The version of the server, which `/api/v2/version` does not give.
     pub version: String,

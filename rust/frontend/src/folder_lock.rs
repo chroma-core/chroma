@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// The file of the lock, in the data folder. Chroma 1.5.9 does not read it, and a folder keeps working with 1.5.9.
-pub const LOCK_FILE: &str = "vecturadb.lock";
+pub const LOCK_FILE: &str = "chroma.lock";
 
 /// How long a server or an embedded client waits for a data folder that another program holds.
 pub const FOLDER_WAIT: Duration = Duration::from_secs(30);

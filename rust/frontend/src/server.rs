@@ -4250,7 +4250,7 @@ mod tests {
         // Without authentication, the block goes to everyone.
         let mut config = config;
         config.server_info = Some(ServerInfo {
-            name: "VecturaDB".to_string(),
+            name: "Chroma".to_string(),
             version: "1.0.0-preview.2".to_string(),
             features: vec!["sparse_vector_index".to_string(), "fork".to_string()],
         });
@@ -4260,7 +4260,7 @@ mod tests {
                 "max_batch_size": max_batch_size,
                 "supports_base64_encoding": true,
                 "server": {
-                    "name": "VecturaDB",
+                    "name": "Chroma",
                     "version": "1.0.0-preview.2",
                     "features": ["sparse_vector_index", "fork"],
                 },
@@ -4273,7 +4273,7 @@ mod tests {
         let mut config = FrontendServerConfig::single_node_default();
         config.server_authn_credentials = Some("key-a".to_string());
         config.server_info = Some(ServerInfo {
-            name: "VecturaDB".to_string(),
+            name: "Chroma".to_string(),
             version: "1.0.0-preview.2".to_string(),
             features: vec!["api_keys".to_string()],
         });
@@ -4306,7 +4306,7 @@ mod tests {
                 "max_batch_size": max_batch_size,
                 "supports_base64_encoding": true,
                 "server": {
-                    "name": "VecturaDB",
+                    "name": "Chroma",
                     "version": "1.0.0-preview.2",
                     "features": ["api_keys"],
                 },

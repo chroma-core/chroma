@@ -1623,7 +1623,7 @@ mod tests {
     async fn the_features_of_a_server_come_from_its_pre_flight_checks() {
         for (checks, features) in [
             (
-                r#"{"max_batch_size":100,"supports_base64_encoding":true,"server":{"name":"VecturaDB","version":"1.0.0","features":["search","spann"]}}"#,
+                r#"{"max_batch_size":100,"supports_base64_encoding":true,"server":{"name":"Chroma","version":"1.0.0","features":["search","spann"]}}"#,
                 vec!["search", "spann"],
             ),
             // Chroma's answer.

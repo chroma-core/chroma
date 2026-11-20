@@ -1,5 +1,5 @@
 # Changed from the original Chroma file: against VecturaDB, _wait_for_wqs_failure_count reads the failure count of an
-# asynchronous function in the SQLite database of the server, given by VECTURADB_SQLITE_PATH; without it, as against
+# asynchronous function in the SQLite database of the server, given by CHROMA_SQLITE_PATH; without it, as against
 # distributed Chroma, in workqueue_state.parquet on MinIO, as the original does. See the git history for the changes
 # and their authors.
 """
@@ -138,9 +138,9 @@ def _wait_for_wqs_failure_count(
     # VecturaDB keeps the queue of the asynchronous functions in the rows of
     # attached_functions of its SQLite database, not in workqueue_state.parquet as
     # distributed Chroma: against VecturaDB the failure count is read from the database
-    # of the server under test, given by VECTURADB_SQLITE_PATH. Without it, as in the
+    # of the server under test, given by CHROMA_SQLITE_PATH. Without it, as in the
     # original, from workqueue_state.parquet on MinIO.
-    path = os.environ.get("VECTURADB_SQLITE_PATH")
+    path = os.environ.get("CHROMA_SQLITE_PATH")
     parquet = None if path else pytest.importorskip("pyarrow.parquet")
 
     def failure_count() -> Optional[int]:
