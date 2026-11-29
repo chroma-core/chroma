@@ -638,7 +638,7 @@ let results = collection
 - All elements in an array must be the same type.
 - Empty arrays are not allowed.
 - Nested arrays (arrays of arrays) are not supported.
-- The `$contains` value must be a scalar that matches the array's element type.
+- The `$contains` and `$not_contains` values must be scalars of the array's element type. In local Chroma (including servers started with `chroma run`), exactly equal integers and floats also match. For example, `3` matches `[3.0]`, but `3.5` does not match `[3]`.
 
 ## Combining with Document Search
 

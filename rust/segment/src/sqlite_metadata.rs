@@ -872,12 +872,30 @@ impl IntoSqliteExpr for MetadataExpression {
                     .clone()
                     .eq(self.key.to_string())
                     .and(arr_key_col.is_not_null());
-                let scol = Expr::col((EmbeddingMetadataArray::Table, col));
+                let mut value_cond = Expr::col((EmbeddingMetadataArray::Table, col)).eq(sval);
+                // Query the other numeric column only for exact equivalents. Casting an
+                // arbitrary i64 to f64 can round it, and f64-to-i64 can truncate or saturate.
+                let alternate = match val {
+                    MetadataValue::Int(i) if (*i as f64) as i128 == i128::from(*i) => {
+                        Some((EmbeddingMetadataArray::FloatValue, Expr::val(*i as f64)))
+                    }
+                    MetadataValue::Float(f)
+                        if *f >= i64::MIN as f64 && *f < -(i64::MIN as f64) && f.fract() == 0.0 =>
+                    {
+                        Some((EmbeddingMetadataArray::IntValue, Expr::val(*f as i64)))
+                    }
+                    _ => None,
+                };
+                if let Some((alternate_col, alternate_val)) = alternate {
+                    value_cond =
+                        value_cond.or(Expr::col((EmbeddingMetadataArray::Table, alternate_col))
+                            .eq(alternate_val));
+                }
                 let subq = Query::select()
                     .column(EmbeddingMetadataArray::Id)
                     .from(EmbeddingMetadataArray::Table)
                     .and_where(arr_key_cond)
-                    .and_where(scol.eq(sval))
+                    .and_where(value_cond)
                     .to_owned();
 
                 match contains_op {
@@ -2313,6 +2331,95 @@ mod tests {
                     "Expected BoolArray for 'flags' on {}, got {:?}",
                     rec.id, other
                 ),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_numeric_array_contains_matches_exact_cross_type_values() {
+        let logs = [
+            ("int", UpdateMetadataValue::IntArray(vec![3])),
+            ("float", UpdateMetadataValue::FloatArray(vec![3.0])),
+            ("fraction", UpdateMetadataValue::FloatArray(vec![3.5])),
+            ("bool", UpdateMetadataValue::BoolArray(vec![true])),
+            (
+                "large",
+                UpdateMetadataValue::IntArray(vec![9_007_199_254_740_993]),
+            ),
+            (
+                "rounded",
+                UpdateMetadataValue::FloatArray(vec![9_007_199_254_740_992.0]),
+            ),
+            ("max", UpdateMetadataValue::IntArray(vec![i64::MAX])),
+            (
+                "out_of_range",
+                UpdateMetadataValue::FloatArray(vec![-(i64::MIN as f64)]),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(offset, (id, value))| LogRecord {
+            log_offset: offset as i64,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata: Some(HashMap::from([("rating".to_string(), value)])),
+                document: None,
+                operation: Operation::Add,
+                embedding: None,
+                encoding: None,
+            },
+        })
+        .collect();
+        let (reader, cas) = setup_with_logs(logs).await;
+
+        for (value, expected) in [
+            (MetadataValue::Int(3), vec!["float", "int"]),
+            (MetadataValue::Float(3.0), vec!["float", "int"]),
+            (MetadataValue::Float(3.5), vec!["fraction"]),
+            (MetadataValue::Int(1), vec![]),
+            (MetadataValue::Int(9_007_199_254_740_993), vec!["large"]),
+            (
+                MetadataValue::Float(9_007_199_254_740_992.0),
+                vec!["rounded"],
+            ),
+            (MetadataValue::Int(i64::MAX), vec!["max"]),
+            (
+                MetadataValue::Float(-(i64::MIN as f64)),
+                vec!["out_of_range"],
+            ),
+        ] {
+            for op in [ContainsOperator::Contains, ContainsOperator::NotContains] {
+                let expected_ids: std::collections::BTreeSet<_> = match op {
+                    ContainsOperator::Contains => expected.iter().copied().collect(),
+                    ContainsOperator::NotContains => [
+                        "int",
+                        "float",
+                        "fraction",
+                        "bool",
+                        "large",
+                        "rounded",
+                        "max",
+                        "out_of_range",
+                    ]
+                    .into_iter()
+                    .filter(|id| !expected.contains(id))
+                    .collect(),
+                };
+                let filter = Where::Metadata(MetadataExpression {
+                    key: "rating".to_string(),
+                    comparison: MetadataComparison::ArrayContains(op, value.clone()),
+                });
+                let result = reader
+                    .get(make_get_plan(&cas, Some(filter)))
+                    .await
+                    .expect("get");
+                let ids: std::collections::BTreeSet<_> = result
+                    .result
+                    .records
+                    .iter()
+                    .map(|record| record.id.as_str())
+                    .collect();
+                assert_eq!(ids, expected_ids, "query value {value:?}");
             }
         }
     }
