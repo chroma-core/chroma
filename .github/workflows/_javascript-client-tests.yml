@@ -9,6 +9,9 @@ env:
   # the 1.21.0 artifact now 404s. Tests only use the bundled CPU runtime.
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: blacksmith-4vcpu-ubuntu-2404
