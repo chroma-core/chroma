@@ -503,7 +503,7 @@ class CollectionCommon(Generic[ClientT]):
 
     def _transform_peek_response(self, response: GetResult) -> GetResult:
         if response["embeddings"] is not None:
-            response["embeddings"] = np.array(response["embeddings"])
+            response["embeddings"] = np.array(response["embeddings"], dtype=np.float32)
 
         return response
 
@@ -518,7 +518,7 @@ class CollectionCommon(Generic[ClientT]):
             response["data"] = self._data_loader(response["uris"])
 
         if "embeddings" in include:
-            response["embeddings"] = np.array(response["embeddings"])
+            response["embeddings"] = np.array(response["embeddings"], dtype=np.float32)
 
         # Remove URIs from the result if they weren't requested
         if "uris" not in include:
@@ -538,7 +538,8 @@ class CollectionCommon(Generic[ClientT]):
 
         if "embeddings" in include and response["embeddings"] is not None:
             response["embeddings"] = [
-                np.array(embedding) for embedding in response["embeddings"]
+                np.array(embedding, dtype=np.float32)
+                for embedding in response["embeddings"]
             ]
 
         # Remove URIs from the result if they weren't requested
