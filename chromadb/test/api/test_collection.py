@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import numpy as np
 import uuid
 from chromadb.api import ClientAPI
 from chromadb.errors import ChromaError, UniqueConstraintError
@@ -74,3 +75,21 @@ def test_multithreaded_get_or_create(client: ClientAPI) -> None:
                 future.result()
             except Exception as e:
                 assert False, f"Thread raised an exception: {e}"
+
+
+def test_embeddings_come_back_as_float32(client: ClientAPI) -> None:
+    client.reset()
+    collection = client.create_collection(name="float32-embeddings")
+    collection.add(ids=["a", "b"], embeddings=[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+
+    got = collection.get(include=["embeddings"])
+    assert got["embeddings"].dtype == np.float32
+
+    peeked = collection.peek()
+    assert peeked["embeddings"].dtype == np.float32
+
+    queried = collection.query(
+        query_embeddings=[[0.1, 0.2, 0.3]], n_results=2, include=["embeddings"]
+    )
+    for embedding in queried["embeddings"][0]:
+        assert embedding.dtype == np.float32
