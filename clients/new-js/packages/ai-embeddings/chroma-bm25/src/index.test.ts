@@ -75,6 +75,17 @@ describe("ChromaBm25EmbeddingFunction", () => {
         });
     });
 
+    test("counts supplementary characters once at the token length limit", async () => {
+        const token = "𠮷野";
+        const limited = new ChromaBm25EmbeddingFunction({ tokenMaxLength: 2 });
+        const [reference] = await embedder.generate([token]);
+        const [atLimit, overLimit] = await limited.generate([token, token + "田"]);
+
+        expect(reference.indices).toHaveLength(1);
+        expect(atLimit).toEqual(reference);
+        expect(overLimit.indices).toEqual([]);
+    });
+
     test("generateForQueries mirrors generate", async () => {
         const query = "retrieve BM25 docs";
         const [queryEmbedding] = await embedder.generateForQueries([query]);

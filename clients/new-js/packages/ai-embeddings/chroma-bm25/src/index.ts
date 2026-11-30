@@ -137,7 +137,12 @@ class Bm25Tokenizer {
                 continue;
             }
 
-            if (token.length > this.tokenMaxLength) {
+            // A Unicode code point occupies one or two UTF-16 code units.
+            if (
+                token.length > this.tokenMaxLength &&
+                (token.length > 2 * this.tokenMaxLength ||
+                    Array.from(token).length > this.tokenMaxLength)
+            ) {
                 continue;
             }
 
