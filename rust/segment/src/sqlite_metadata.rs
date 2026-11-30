@@ -652,6 +652,16 @@ fn create_union_subquery_for_int_float_ops(
     subq1
 }
 
+/// Returns `f` as an `i64` if it is a whole number that an `i64` can hold
+/// exactly, e.g. `3.0 -> Some(3)`, `3.5 -> None`.
+fn float_as_exact_int(f: f64) -> Option<i64> {
+    // i64::MIN is exactly representable as f64; i64::MAX is not, so use an
+    // exclusive upper bound of 2^63.
+    const LOWER: f64 = i64::MIN as f64;
+    const UPPER: f64 = -(i64::MIN as f64);
+    (f.fract() == 0.0 && (LOWER..UPPER).contains(&f)).then_some(f as i64)
+}
+
 impl IntoSqliteExpr for CompositeExpression {
     fn eval(&self) -> SimpleExpr {
         match self.operator {
@@ -859,11 +869,25 @@ impl IntoSqliteExpr for MetadataExpression {
                 // Array contains: arrays are stored exploded in the separate
                 // `embedding_metadata_array` table (one row per element).
                 // A contains check is an equality lookup on the scalar value.
-                let (col, sval) = match val {
-                    MetadataValue::Bool(b) => (EmbeddingMetadataArray::BoolValue, Expr::val(*b)),
-                    MetadataValue::Int(i) => (EmbeddingMetadataArray::IntValue, Expr::val(*i)),
-                    MetadataValue::Float(f) => (EmbeddingMetadataArray::FloatValue, Expr::val(*f)),
-                    MetadataValue::Str(s) => (EmbeddingMetadataArray::StringValue, Expr::val(s)),
+                let arr_col = |col| Expr::col((EmbeddingMetadataArray::Table, col));
+                let value_cond = match val {
+                    MetadataValue::Bool(b) => arr_col(EmbeddingMetadataArray::BoolValue).eq(*b),
+                    MetadataValue::Str(s) => arr_col(EmbeddingMetadataArray::StringValue).eq(s),
+                    // Ints and floats are stored in separate columns, but should
+                    // compare numerically (as scalar equality does), so `3` matches
+                    // an element stored as `3.0` and vice versa.
+                    MetadataValue::Int(i) => arr_col(EmbeddingMetadataArray::IntValue)
+                        .eq(*i)
+                        .or(arr_col(EmbeddingMetadataArray::FloatValue).eq(*i as f64)),
+                    MetadataValue::Float(f) => {
+                        let float_cond = arr_col(EmbeddingMetadataArray::FloatValue).eq(*f);
+                        match float_as_exact_int(*f) {
+                            Some(i) => {
+                                float_cond.or(arr_col(EmbeddingMetadataArray::IntValue).eq(i))
+                            }
+                            None => float_cond,
+                        }
+                    }
                     _ => unreachable!("ArrayContains only supports scalar metadata values"),
                 };
                 let arr_key_col =
@@ -872,12 +896,11 @@ impl IntoSqliteExpr for MetadataExpression {
                     .clone()
                     .eq(self.key.to_string())
                     .and(arr_key_col.is_not_null());
-                let scol = Expr::col((EmbeddingMetadataArray::Table, col));
                 let subq = Query::select()
                     .column(EmbeddingMetadataArray::Id)
                     .from(EmbeddingMetadataArray::Table)
                     .and_where(arr_key_cond)
-                    .and_where(scol.eq(sval))
+                    .and_where(value_cond)
                     .to_owned();
 
                 match contains_op {
@@ -1907,6 +1930,92 @@ mod tests {
         let result = reader.get(plan).await.expect("get");
         assert_eq!(result.result.records.len(), 1);
         assert_eq!(result.result.records[0].id, "id2");
+    }
+
+    #[tokio::test]
+    async fn test_array_contains_int_float_cross_type() {
+        // Ints and floats should compare numerically in array contains,
+        // matching scalar equality semantics.
+        let mut meta1 = HashMap::new();
+        meta1.insert(
+            "ratings".to_string(),
+            UpdateMetadataValue::FloatArray(vec![4.5, 3.0]),
+        );
+        let mut meta2 = HashMap::new();
+        meta2.insert(
+            "ratings".to_string(),
+            UpdateMetadataValue::IntArray(vec![1, 2]),
+        );
+
+        let logs = vec![
+            LogRecord {
+                log_offset: 0,
+                record: OperationRecord {
+                    id: "id1".to_string(),
+                    metadata: Some(meta1),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            },
+            LogRecord {
+                log_offset: 1,
+                record: OperationRecord {
+                    id: "id2".to_string(),
+                    metadata: Some(meta2),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            },
+        ];
+
+        let (reader, cas) = setup_with_logs(logs).await;
+
+        let ids_for = |op: ContainsOperator, val: MetadataValue| {
+            let where_clause = Where::Metadata(MetadataExpression {
+                key: "ratings".to_string(),
+                comparison: MetadataComparison::ArrayContains(op, val),
+            });
+            make_get_plan(&cas, Some(where_clause))
+        };
+        let get_ids = |plan| {
+            let reader = reader.clone();
+            async move {
+                let mut ids: Vec<String> = reader
+                    .get(plan)
+                    .await
+                    .expect("get")
+                    .result
+                    .records
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect();
+                ids.sort();
+                ids
+            }
+        };
+
+        // Int operand matches a float element with the same value.
+        let ids = get_ids(ids_for(ContainsOperator::Contains, MetadataValue::Int(3))).await;
+        assert_eq!(ids, vec!["id1"]);
+        let ids = get_ids(ids_for(ContainsOperator::NotContains, MetadataValue::Int(3))).await;
+        assert_eq!(ids, vec!["id2"]);
+
+        // Float operand matches an int element with the same value.
+        let ids = get_ids(ids_for(ContainsOperator::Contains, MetadataValue::Float(2.0))).await;
+        assert_eq!(ids, vec!["id2"]);
+        let ids =
+            get_ids(ids_for(ContainsOperator::NotContains, MetadataValue::Float(2.0))).await;
+        assert_eq!(ids, vec!["id1"]);
+
+        // A fractional float never matches an int element.
+        let ids = get_ids(ids_for(ContainsOperator::Contains, MetadataValue::Float(1.5))).await;
+        assert!(ids.is_empty());
+        let ids = get_ids(ids_for(ContainsOperator::Contains, MetadataValue::Float(4.5))).await;
+        assert_eq!(ids, vec!["id1"]);
     }
 
     #[tokio::test]

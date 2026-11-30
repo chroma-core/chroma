@@ -2357,6 +2357,33 @@ def test_array_metadata_int_contains_e2e(client):
     assert items["ids"][0] == "id2"
 
 
+def test_array_metadata_int_float_contains_e2e(client):
+    """End-to-end: $contains compares ints and floats in arrays numerically."""
+    if _is_python_local_segment(client):
+        pytest.skip("Python local segment does not support array metadata yet")
+    client.reset()
+    collection = client.create_collection("test_int_float_array_e2e")
+    collection.add(
+        ids=["a", "b"],
+        embeddings=[[1, 0, 0], [0, 1, 0]],
+        metadatas=[
+            {"ratings": [4.5, 3.0]},
+            {"ratings": [1, 2]},
+        ],
+    )
+
+    # int operand vs float elements
+    assert collection.get(where={"ratings": {"$contains": 3}})["ids"] == ["a"]
+    assert collection.get(where={"ratings": {"$not_contains": 3}})["ids"] == ["b"]
+
+    # float operand vs int elements
+    assert collection.get(where={"ratings": {"$contains": 2.0}})["ids"] == ["b"]
+    assert collection.get(where={"ratings": {"$not_contains": 2.0}})["ids"] == ["a"]
+
+    # a fractional float does not match an int element
+    assert collection.get(where={"ratings": {"$contains": 1.5}})["ids"] == []
+
+
 def test_array_metadata_update_e2e(client):
     """End-to-end: updating array metadata replaces old values."""
     if _is_python_local_segment(client):
