@@ -1064,22 +1064,32 @@ export class CollectionImpl implements Collection {
     metadata?: CollectionMetadata;
     configuration?: UpdateCollectionConfiguration;
   }): Promise<void> {
-    if (name) this.name = name;
-
     if (metadata) {
       validateMetadata(metadata);
-      this.metadata = metadata;
     }
 
     const { updateConfiguration, updateEmbeddingFunction } = configuration
       ? await processUpdateCollectionConfig({
-          collectionName: this.name,
+          collectionName: name || this.name,
           currentConfiguration: this.configuration,
           newConfiguration: configuration,
           currentEmbeddingFunction: this.embeddingFunction,
           client: this.chromaClient,
         })
       : {};
+
+    await CollectionService.updateCollection({
+      client: this.apiClient,
+      path: await this.path(),
+      body: {
+        new_name: name,
+        new_metadata: serializeMetadata(metadata),
+        new_configuration: updateConfiguration,
+      },
+    });
+
+    if (name) this.name = name;
+    if (metadata) this.metadata = metadata;
 
     if (updateEmbeddingFunction) {
       this.embeddingFunction = updateEmbeddingFunction;
@@ -1092,16 +1102,6 @@ export class CollectionImpl implements Collection {
         embeddingFunction: updateConfiguration.embedding_function,
       };
     }
-
-    await CollectionService.updateCollection({
-      client: this.apiClient,
-      path: await this.path(),
-      body: {
-        new_name: name,
-        new_metadata: serializeMetadata(metadata),
-        new_configuration: updateConfiguration,
-      },
-    });
   }
 
   public async fork({ name }: { name: string }): Promise<Collection> {
