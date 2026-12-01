@@ -269,7 +269,7 @@ const collection = await client.getOrCreateCollection({
 If you need to get multiple collections at once, you can use `getCollections()`:
 
 ```typescript
-const [col1, col2] = client.getCollections(["col1", "col2"]);
+const [col1, col2] = await client.getCollections(["col1", "col2"]);
 ```
 
 The `listCollections` function returns all the collections you have in your Chroma database. The collections will be ordered by creation time from oldest to newest.
@@ -300,7 +300,7 @@ const collection = await client.getCollection({
   embeddingFunction: ef,
 });
 
-const [col1, col2] = client.getCollections([
+const [col1, col2] = await client.getCollections([
   { name: "col1", embeddingFunction: openaiEF },
   { name: "col2", embeddingFunction: defaultEF },
 ]);
