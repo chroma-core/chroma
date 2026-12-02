@@ -1,0 +1,35 @@
+---
+title: AssetFeed
+---
+
+Chroma provides a wrapper around the AssetFeed embeddings API. This embedding function runs remotely on AssetFeed's servers and requires an API key. You can create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys); see [pricing](https://assetfeed.com/pricing) for plans and credits. Free accounts get 100 credits a month. Requests paid for with free-plan credits may be stored for up to 24 months and used to train AssetFeed models ([inference data policy](https://assetfeed.com/inference-data-policy)).
+
+This embedding function is available in Python only. It relies on the `httpx` python package, which you can install with `pip install httpx`.
+
+```python
+import chromadb.utils.embedding_functions as embedding_functions
+
+# reads the key from the ASSETFEED_API_KEY environment variable
+assetfeed_ef = embedding_functions.AssetFeedEmbeddingFunction(
+    model_name="assetfeed/assetfeed-embed-v1"
+)
+
+assetfeed_ef(input=["document1", "document2"])
+```
+
+Chroma sends `input_type` as `document` when you add documents and as `query` when you query a collection. Requests with more than 64 inputs are split into several calls.
+
+## Dimensions
+
+The model supports 1024, 512 and 256 dimensions. Set `dimensions` to choose one; if you leave it unset, the API returns 1024 dimensions.
+
+```python
+assetfeed_ef = embedding_functions.AssetFeedEmbeddingFunction(
+    model_name="assetfeed/assetfeed-embed-v1",
+    dimensions=512,
+)
+```
+
+Queries are truncated at 512 tokens and documents at 1024 tokens.
+
+For more details, see the [AssetFeed embeddings page](https://assetfeed.com/models/embeddings) and the [API reference](https://assetfeed.com/models/embeddings/api).
