@@ -206,6 +206,7 @@
             "group": "Dense Embedding Models",
             "pages": [
               "integrations/embedding-models/openai",
+              "integrations/embedding-models/assetfeed",
               "integrations/embedding-models/cohere",
               "integrations/embedding-models/google-gemini",
               "integrations/embedding-models/hugging-face",

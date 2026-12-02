@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AssetFeed Embedding Function Schema",
+  "description": "Schema for the assetfeed embedding function configuration",
+  "version": "1.0.0",
+  "type": "object",
+  "properties": {
+    "model_name": {
+      "type": "string",
+      "description": "Parameter model_name for the assetfeed embedding function"
+    },
+    "api_key_env_var": {
+      "type": "string",
+      "description": "Parameter api_key_env_var for the assetfeed embedding function"
+    },
+    "dimensions": {
+      "type": ["number", "null"],
+      "description": "Output dimensions: 1024, 512 or 256"
+    }
+  },
+  "required": [
+    "api_key_env_var",
+    "model_name"
+  ],
+  "additionalProperties": false
+}
