@@ -1,4 +1,7 @@
 from chromadb.api.types import Embeddings, Documents, EmbeddingFunction, Space
+from chromadb.utils.embedding_functions.config_validation import (
+    validate_embedding_function_config_is_safe,
+)
 from chromadb.utils.embedding_functions.schemas import validate_config_schema
 from typing import List, Dict, Any, Optional
 import numpy as np
@@ -78,16 +81,10 @@ class InstructorEmbeddingFunction(EmbeddingFunction[Documents]):
 
     @staticmethod
     def build_from_config(config: Dict[str, Any]) -> "EmbeddingFunction[Documents]":
-        model_name = config.get("model_name")
-        device = config.get("device")
-        instruction = config.get("instruction")
-
-        if model_name is None or device is None:
-            assert False, "This code should not be reached"
-
-        return InstructorEmbeddingFunction(
-            model_name=model_name, device=device, instruction=instruction
+        validate_embedding_function_config_is_safe(
+            InstructorEmbeddingFunction.name(), config
         )
+        raise AssertionError("This code should not be reached")
 
     def get_config(self) -> Dict[str, Any]:
         return {

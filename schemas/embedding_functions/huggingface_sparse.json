@@ -40,7 +40,12 @@
             "type": "object",
             "description": "Additional arguments to pass to the Splade model",
             "properties": {
-                "trust_remote_code": false
+                "trust_remote_code": false,
+                "weights_only": false,
+                "pickle_module": false,
+                "use_safetensors": {
+                    "const": true
+                }
             },
             "additionalProperties": {
                 "type": [
