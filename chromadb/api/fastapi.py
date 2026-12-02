@@ -121,6 +121,11 @@ class FastAPI(BaseHTTPClient, ServerAPI):
     def get_api_url(self) -> str:
         return self._api_url
 
+    @override
+    def stop(self) -> None:
+        super().stop()
+        self._session.close()
+
     def _make_request(self, method: str, path: str, **kwargs: Dict[str, Any]) -> Any:
         # If the request has json in kwargs, use orjson to serialize it,
         # remove it from kwargs, and add it to the content parameter
