@@ -573,13 +573,14 @@ class CollectionCommon(Generic[ClientT]):
             )
 
             # If schema exists, also update it with the configuration changes
-            if self.schema:
+            serialized_schema = self._model.serialized_schema
+            if serialized_schema:
                 from chromadb.api.collection_configuration import (
                     update_schema_from_collection_configuration,
                 )
 
                 updated_schema = update_schema_from_collection_configuration(
-                    self.schema, configuration
+                    Schema.deserialize_from_json(serialized_schema), configuration
                 )
                 self._model["serialized_schema"] = updated_schema.serialize_to_json()
 
