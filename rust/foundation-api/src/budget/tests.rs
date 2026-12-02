@@ -19,7 +19,7 @@ const LAUNCH_RATES: TokenRates = TokenRates {
     },
 };
 
-const PLANNER: &str = "claude-sonnet-4-5-20250929";
+const PLANNER: &str = "claude-sonnet-5-5";
 
 fn usage(model: &str, input_tokens: u64, output_tokens: u64) -> InferenceUsage {
     InferenceUsage {

@@ -14,7 +14,7 @@ fn request_defaults_model_and_omits_system_prompt() {
     // Only `input` is required; `model` and `system` fall back to defaults.
     let request: AgentRequest =
         serde_json::from_value(json!({ "input": "hello" })).expect("deserialize");
-    assert_eq!(request.model, AnthropicModel::Sonnet4_5.id());
+    assert_eq!(request.model, AnthropicModel::Sonnet5_5.id());
     assert_eq!(request.system, default_system_prompt());
 
     // The default model string must always map to a known model, or every
@@ -24,7 +24,7 @@ fn request_defaults_model_and_omits_system_prompt() {
     // A seeded system prompt + explicit model round-trips through the body
     // verbatim (an upcased id differs from the default string but still parses,
     // since the handler matches ids case-insensitively).
-    let upcased = AnthropicModel::Sonnet4_5.id().to_ascii_uppercase();
+    let upcased = AnthropicModel::Sonnet5_5.id().to_ascii_uppercase();
     let seeded: AgentRequest =
         serde_json::from_value(json!({ "input": "hi", "model": upcased, "system": "be terse" }))
             .expect("deserialize");

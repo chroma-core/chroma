@@ -11,7 +11,8 @@ mod request;
 mod response;
 
 pub use config::{
-    AnthropicBeta, AnthropicBetas, AnthropicModel, AnthropicRequestConfig, UnknownAnthropicModel,
+    AnthropicBeta, AnthropicBetas, AnthropicEffort, AnthropicModel, AnthropicRequestConfig,
+    UnknownAnthropicModel,
 };
 
 use async_trait::async_trait;
@@ -36,7 +37,7 @@ pub struct AnthropicAgentInferenceModel {
 
 impl AnthropicAgentInferenceModel {
     /// Construct with the given API key and model, using the default
-    /// [`AnthropicRequestConfig`] (interleaved thinking enabled).
+    /// [`AnthropicRequestConfig`] (adaptive thinking enabled).
     pub fn new(api_key: impl Into<String>, model: AnthropicModel) -> Self {
         Self {
             client: reqwest::Client::new(),
@@ -62,8 +63,7 @@ impl AnthropicAgentInferenceModel {
         self
     }
 
-    /// Replace the request config (max tokens, temperature, thinking budget,
-    /// betas).
+    /// Replace the request config (max tokens, effort, betas).
     pub fn with_config(mut self, config: AnthropicRequestConfig) -> Self {
         self.config = config;
         self
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn with_client_yields_a_usable_model() {
         let shared = reqwest::Client::new();
-        let model = AnthropicAgentInferenceModel::new("test-key", AnthropicModel::Sonnet4_5)
+        let model = AnthropicAgentInferenceModel::new("test-key", AnthropicModel::Sonnet5_5)
             .with_client(shared.clone());
         let toolset = weather_toolset();
         let ctx = InferenceContext {
@@ -157,14 +157,14 @@ mod tests {
         };
         assert_eq!(
             model.request_body(&ctx)["model"],
-            json!("claude-sonnet-4-5-20250929")
+            json!("claude-sonnet-5-5")
         );
     }
 
     #[tokio::test]
     #[ignore = "requires ANTHROPIC_API_KEY and network access"]
     async fn live_infer_requests_weather_tool() {
-        let model = AnthropicAgentInferenceModel::from_env(AnthropicModel::Sonnet4_5)
+        let model = AnthropicAgentInferenceModel::from_env(AnthropicModel::Sonnet5_5)
             .expect("ANTHROPIC_API_KEY");
         let toolset = weather_toolset();
 

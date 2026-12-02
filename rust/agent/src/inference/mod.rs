@@ -7,7 +7,7 @@
 mod anthropic;
 
 pub use anthropic::{
-    AnthropicAgentInferenceModel, AnthropicBeta, AnthropicBetas, AnthropicModel,
+    AnthropicAgentInferenceModel, AnthropicBeta, AnthropicBetas, AnthropicEffort, AnthropicModel,
     AnthropicRequestConfig, UnknownAnthropicModel,
 };
 

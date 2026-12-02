@@ -74,7 +74,7 @@ pub struct AgentRequest {
     #[validate(length(min = 1, message = "input must not be empty"))]
     pub input: String,
     /// Which Anthropic model to drive the loop with, given as a full wire id
-    /// (e.g. `claude-sonnet-4-5-20250929`). Defaults to the latest Sonnet.
+    /// (e.g. `claude-sonnet-5-5`). Defaults to the latest Sonnet.
     #[serde(default = "default_model")]
     pub model: String,
     /// System prompt
@@ -84,7 +84,7 @@ pub struct AgentRequest {
 
 /// Default model when the caller omits `model`.
 pub(crate) fn default_model() -> String {
-    AnthropicModel::Sonnet4_5.id().to_string()
+    AnthropicModel::Sonnet5_5.id().to_string()
 }
 
 /// Default `system` prompt when the caller omits it (see
@@ -105,7 +105,7 @@ pub enum AgentRouteError {
     #[error("missing or invalid x-chroma-token header")]
     MissingToken,
     /// The requested model string did not map to a known Anthropic model.
-    #[error("unknown model '{0}' (expected a full model id, e.g. 'claude-sonnet-4-5-20250929')")]
+    #[error("unknown model '{0}' (expected a full model id, e.g. 'claude-sonnet-5-5')")]
     UnknownModel(String),
     /// Resolving the wiki collection through the proxy failed.
     #[error(transparent)]
