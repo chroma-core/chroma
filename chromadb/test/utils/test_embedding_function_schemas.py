@@ -11,8 +11,17 @@ from chromadb.utils.embedding_functions import (
     known_embedding_functions,
     sparse_known_embedding_functions,
 )
+from chromadb.utils.embedding_functions.bm25_embedding_function import (
+    Bm25EmbeddingFunction,
+)
+from chromadb.utils.embedding_functions.fastembed_sparse_embedding_function import (
+    FastembedSparseEmbeddingFunction,
+)
 from chromadb.utils.embedding_functions.huggingface_sparse_embedding_function import (
     HuggingFaceSparseEmbeddingFunction,
+)
+from chromadb.utils.embedding_functions.instructor_embedding_function import (
+    InstructorEmbeddingFunction,
 )
 from chromadb.utils.embedding_functions.sentence_transformer_embedding_function import (
     SentenceTransformerEmbeddingFunction,
@@ -332,6 +341,7 @@ class TestEmbeddingFunctionSchemas:
         import sentence_transformers
 
         sentence_transformers.SentenceTransformer.reset_mock()
+        mock_common_deps.setattr(SentenceTransformerEmbeddingFunction, "models", {})
 
         ef = SentenceTransformerEmbeddingFunction(
             model_name="test-benign-st-model",
@@ -343,7 +353,167 @@ class TestEmbeddingFunctionSchemas:
             "cache_folder": "/tmp/models",
             "model_kwargs": {"torch_dtype": "float16"},
         }
-        sentence_transformers.SentenceTransformer.assert_called_once()
+        sentence_transformers.SentenceTransformer.assert_called_once_with(
+            model_name_or_path="test-benign-st-model",
+            device="cpu",
+            trust_remote_code=False,
+            cache_folder="/tmp/models",
+            model_kwargs={"torch_dtype": "float16"},
+        )
+
+    def test_huggingface_sparse_forces_trust_remote_code_false(
+        self, mock_common_deps: MonkeyPatch
+    ) -> None:
+        import sentence_transformers
+
+        sentence_transformers.SparseEncoder.reset_mock()
+        mock_common_deps.setattr(HuggingFaceSparseEmbeddingFunction, "models", {})
+
+        ef = HuggingFaceSparseEmbeddingFunction(
+            model_name="test-benign-hf-sparse-model",
+            device="cpu",
+            cache_folder="/tmp/models",
+        )
+
+        assert ef.kwargs == {"cache_folder": "/tmp/models"}
+        sentence_transformers.SparseEncoder.assert_called_once_with(
+            model_name_or_path="test-benign-hf-sparse-model",
+            device="cpu",
+            trust_remote_code=False,
+            cache_folder="/tmp/models",
+        )
+
+    def test_instructor_build_from_config_rejected(
+        self, mock_common_deps: MonkeyPatch
+    ) -> None:
+        import InstructorEmbedding
+
+        InstructorEmbedding.INSTRUCTOR.reset_mock()
+
+        with pytest.raises(ValueError, match="instructor"):
+            InstructorEmbeddingFunction.build_from_config(
+                {
+                    "model_name": "/tmp/attacker-instructor-model",
+                    "device": "cpu",
+                    "instruction": None,
+                }
+            )
+
+        InstructorEmbedding.INSTRUCTOR.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "ef_class,config",
+        [
+            (
+                SentenceTransformerEmbeddingFunction,
+                {
+                    "model_name": "all-MiniLM-L6-v2",
+                    "device": "cpu",
+                    "normalize_embeddings": False,
+                    "kwargs": {"weights_only": False},
+                },
+            ),
+            (
+                SentenceTransformerEmbeddingFunction,
+                {
+                    "model_name": "all-MiniLM-L6-v2",
+                    "device": "cpu",
+                    "normalize_embeddings": False,
+                    "kwargs": {"use_safetensors": False},
+                },
+            ),
+            (
+                HuggingFaceSparseEmbeddingFunction,
+                {
+                    "model_name": "naver/splade-v3",
+                    "device": "cpu",
+                    "kwargs": {"weights_only": False},
+                },
+            ),
+            (
+                FastembedSparseEmbeddingFunction,
+                {
+                    "model_name": "Qdrant/bm25",
+                    "kwargs": {"weights_only": False},
+                },
+            ),
+            (
+                Bm25EmbeddingFunction,
+                {
+                    "kwargs": {"trust_remote_code": True},
+                },
+            ),
+            (
+                Bm25EmbeddingFunction,
+                {
+                    "kwargs": {"weights_only": False},
+                },
+            ),
+        ],
+    )
+    def test_unsafe_deserialization_kwargs_rejected_by_schema(
+        self, ef_class: Any, config: Dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValidationError):
+            ef_class.validate_config(config)
+
+    def test_sentence_transformer_nested_weights_only_rejected(
+        self, mock_common_deps: MonkeyPatch
+    ) -> None:
+        import sentence_transformers
+
+        sentence_transformers.SentenceTransformer.reset_mock()
+
+        with pytest.raises(ValueError, match="weights_only is not allowed"):
+            SentenceTransformerEmbeddingFunction(model_kwargs={"weights_only": False})
+
+        sentence_transformers.SentenceTransformer.assert_not_called()
+
+    def test_huggingface_sparse_nested_weights_only_rejected(
+        self, mock_common_deps: MonkeyPatch
+    ) -> None:
+        import sentence_transformers
+
+        sentence_transformers.SparseEncoder.reset_mock()
+
+        with pytest.raises(ValueError, match="weights_only is not allowed"):
+            HuggingFaceSparseEmbeddingFunction(
+                model_name="naver/splade-v3",
+                device="cpu",
+                model_kwargs={"weights_only": False},
+            )
+
+        sentence_transformers.SparseEncoder.assert_not_called()
+
+    def test_bm25_unsafe_kwargs_rejected(self, mock_common_deps: MonkeyPatch) -> None:
+        import sys
+
+        mock_fastembed = MagicMock()
+        mock_bm25_mod = MagicMock()
+        mock_fastembed.sparse.bm25 = mock_bm25_mod
+        mock_common_deps.setitem(sys.modules, "fastembed", mock_fastembed)
+        mock_common_deps.setitem(sys.modules, "fastembed.sparse", mock_fastembed.sparse)
+        mock_common_deps.setitem(sys.modules, "fastembed.sparse.bm25", mock_bm25_mod)
+
+        with pytest.raises(ValueError, match="weights_only is not allowed"):
+            Bm25EmbeddingFunction(weights_only=False)
+
+        mock_bm25_mod.Bm25.assert_not_called()
+
+    def test_fastembed_sparse_unsafe_kwargs_rejected(
+        self, mock_common_deps: MonkeyPatch
+    ) -> None:
+        import sys
+
+        mock_fastembed = MagicMock()
+        mock_common_deps.setitem(sys.modules, "fastembed", mock_fastembed)
+
+        with pytest.raises(ValueError, match="weights_only is not allowed"):
+            FastembedSparseEmbeddingFunction(
+                model_name="Qdrant/bm25", weights_only=False
+            )
+
+        mock_fastembed.SparseTextEmbedding.assert_not_called()
 
     def _create_valid_config_from_schema(
         self, schema: Dict[str, Any]
