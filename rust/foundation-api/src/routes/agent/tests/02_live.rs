@@ -58,7 +58,7 @@ impl Tool for LookupTool {
 #[tokio::test]
 #[ignore = "requires ANTHROPIC_API_KEY and network access"]
 async fn live_agent_calls_tool_then_answers() {
-    let model = AnthropicAgentInferenceModel::from_env(AnthropicModel::Sonnet4_5)
+    let model = AnthropicAgentInferenceModel::from_env(AnthropicModel::Sonnet5_5)
         .expect("ANTHROPIC_API_KEY");
 
     let mut toolset = ToolSet::new();

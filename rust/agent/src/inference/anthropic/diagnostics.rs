@@ -30,8 +30,8 @@ pub(super) fn request_diagnostics(body: &Value, beta_header: Option<&str>) -> Va
         "body": {
             "model": body.get("model"),
             "max_tokens": body.get("max_tokens"),
-            "temperature": body.get("temperature"),
             "thinking": body.get("thinking"),
+            "output_config": body.get("output_config"),
             "cache_control": body.get("cache_control"),
             "system": body.get("system").map(text_diagnostics),
             "tools": tools,
@@ -113,10 +113,10 @@ mod tests {
     #[test]
     fn request_diagnostics_preserve_shape_and_redact_content() {
         let request = json!({
-            "model": "claude-sonnet-4-5-20250929",
+            "model": "claude-sonnet-5-5",
             "max_tokens": 4096,
-            "temperature": 1.0,
-            "thinking": { "type": "enabled", "budget_tokens": 6000 },
+            "thinking": { "type": "adaptive" },
+            "output_config": { "effort": "high" },
             "cache_control": { "type": "ephemeral" },
             "system": "private system prompt",
             "tools": [{
@@ -139,19 +139,19 @@ mod tests {
             ],
         });
 
-        let diagnostics = request_diagnostics(&request, Some("interleaved-thinking-2025-05-14"));
+        let diagnostics = request_diagnostics(&request, None);
         assert_eq!(
             diagnostics,
             json!({
                 "headers": {
                     "anthropic-version": "2023-06-01",
-                    "anthropic-beta": "interleaved-thinking-2025-05-14",
+                    "anthropic-beta": null,
                 },
                 "body": {
-                    "model": "claude-sonnet-4-5-20250929",
+                    "model": "claude-sonnet-5-5",
                     "max_tokens": 4096,
-                    "temperature": 1.0,
-                    "thinking": { "type": "enabled", "budget_tokens": 6000 },
+                    "thinking": { "type": "adaptive" },
+                    "output_config": { "effort": "high" },
                     "cache_control": { "type": "ephemeral" },
                     "system": { "redacted": true, "chars": 21, "bytes": 21 },
                     "tools": [{

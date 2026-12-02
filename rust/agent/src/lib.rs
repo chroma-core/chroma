@@ -20,8 +20,8 @@ pub use agent::{Agent, AgentBehavior, ToolErrorPolicy};
 pub use error::AgentError;
 pub use inference::{
     AgentInferenceModel, AnthropicAgentInferenceModel, AnthropicBeta, AnthropicBetas,
-    AnthropicModel, AnthropicRequestConfig, InferenceContext, InferenceStep, InferenceUsage,
-    UnknownAnthropicModel,
+    AnthropicEffort, AnthropicModel, AnthropicRequestConfig, InferenceContext, InferenceStep,
+    InferenceUsage, UnknownAnthropicModel,
 };
 pub use provider::ProviderFormat;
 pub use tool::{DynTool, SubagentUsage, Tool, ToolCallMetadata, ToolSet};
