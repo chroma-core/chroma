@@ -1,5 +1,4 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::io::Read;
 use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
@@ -7,7 +6,8 @@ use std::sync::Arc;
 use crate::arrow::types::{ArrowReadableKey, ArrowReadableValue};
 use arrow::array::ArrayData;
 use arrow::buffer::Buffer;
-use arrow::ipc::convert::fb_to_schema;
+use arrow::datatypes::Metadata;
+use arrow::ipc::convert::try_fb_to_schema;
 use arrow::ipc::reader::{read_footer_length, FileDecoder};
 use arrow::ipc::{root_as_footer, root_as_message, Footer, MessageHeader, MetadataVersion};
 use arrow::util::bit_util;
@@ -503,7 +503,7 @@ impl Block {
     /// ### Notes
     /// - The metadata is stored in the Arrow RB schema as custom metadata
     #[allow(dead_code)]
-    pub(crate) fn metadata(&self) -> &HashMap<String, String> {
+    pub(crate) fn metadata(&self) -> &Metadata {
         let schema = self.data.schema_ref();
         schema.metadata()
     }
@@ -661,7 +661,7 @@ impl Block {
             .ok_or(BlockLoadError::ArrowLayoutVerificationError(
                 ArrowLayoutVerificationError::RecordBatchDecodeError,
             ))?;
-        let schema = fb_to_schema(schema);
+        let schema = try_fb_to_schema(schema)?;
         // Requiring alignment should always work for blocks since we write them with alignment
         // This is just being defensive
         let decoder =

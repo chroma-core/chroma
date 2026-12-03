@@ -236,9 +236,9 @@ impl<'referred_data> ArrowReadableValue<'referred_data> for SpannPostingList<'re
             .downcast_ref::<FixedSizeListArray>()
             .unwrap();
         let doc_embeddings_start_idx =
-            doc_embeddings_fixed_size_list.value_offset(top_level_start_idx) as usize;
+            doc_embeddings_fixed_size_list.value_offset_at(top_level_start_idx);
         let doc_embeddings_end_idx =
-            doc_embeddings_fixed_size_list.value_offset(top_level_end_idx) as usize;
+            doc_embeddings_fixed_size_list.value_offset_at(top_level_end_idx);
         let doc_embeddings_slice_at_idx = &doc_embeddings_fixed_size_list
             .values()
             .as_any()

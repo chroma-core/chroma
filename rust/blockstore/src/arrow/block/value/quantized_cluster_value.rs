@@ -238,8 +238,8 @@ impl<'data> ArrowReadableValue<'data> for QuantizedCluster<'data> {
         let versions_arr = get_list_array(struct_array, VERSIONS_COLUMN);
 
         // center: FixedSizeList<Float32>
-        let center_start = center_arr.value_offset(index) as usize;
-        let center_end = center_arr.value_offset(index + 1) as usize;
+        let center_start = center_arr.value_offset_at(index);
+        let center_end = center_arr.value_offset_at(index + 1);
         let center_values = center_arr
             .values()
             .as_any()
@@ -255,8 +255,8 @@ impl<'data> ArrowReadableValue<'data> for QuantizedCluster<'data> {
             .as_any()
             .downcast_ref::<FixedSizeListArray>()
             .expect("expected fixed size list array");
-        let codes_start = codes_inner.value_offset(codes_outer_start) as usize;
-        let codes_end = codes_inner.value_offset(codes_outer_end) as usize;
+        let codes_start = codes_inner.value_offset_at(codes_outer_start);
+        let codes_end = codes_inner.value_offset_at(codes_outer_end);
         let codes_values = codes_inner
             .values()
             .as_any()
