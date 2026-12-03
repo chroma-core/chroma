@@ -1,11 +1,25 @@
 import pytest
 from typing import List, cast, Dict, Any
-from chromadb.api.types import Documents, Image, Document, Embeddings
+from chromadb.api.types import (
+    Documents,
+    Image,
+    Document,
+    Embeddings,
+    Where,
+    validate_where,
+)
 from chromadb.utils.embedding_functions import (
     EmbeddingFunction,
     register_embedding_function,
 )
 import numpy as np
+
+
+@pytest.mark.parametrize("operator", ["$eq", "$ne"])
+def test_where_equality_requires_scalar_operand(operator: str) -> None:
+    validate_where(cast(Where, {"score": {operator: 1}}))
+    with pytest.raises(ValueError, match="scalar"):
+        validate_where(cast(Where, {"score": {operator: [1, 2]}}))
 
 
 def random_embeddings() -> Embeddings:
