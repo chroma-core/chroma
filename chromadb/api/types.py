@@ -1233,6 +1233,10 @@ def validate_where(where: Where) -> None:
                 )
 
             for operator, operand in value.items():
+                if operator in ("$eq", "$ne") and isinstance(operand, list):
+                    raise ValueError(
+                        f"Expected a scalar operand for operator {operator}, got {operand}"
+                    )
                 # Only numbers can be compared with gt, gte, lt, lte
                 if operator in ["$gt", "$gte", "$lt", "$lte"]:
                     if not isinstance(operand, (int, float)):
