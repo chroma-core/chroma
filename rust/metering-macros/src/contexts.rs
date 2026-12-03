@@ -1,6 +1,6 @@
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::capabilities::Capability;
 
@@ -9,7 +9,8 @@ use crate::capabilities::Capability;
 #[derive(Debug)]
 pub struct Context {
     pub context_name_ident: Ident,
-    pub context_capability_name_idents_to_handler_idents: HashMap<Ident, Ident>,
+    // Both generated impls and marker methods follow this iteration order.
+    pub context_capability_name_idents_to_handler_idents: BTreeMap<Ident, Ident>,
 }
 
 /// Generates the implementations of a context's capabilities and the corresponding marker
