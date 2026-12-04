@@ -19,13 +19,40 @@ from chromadb.telemetry.opentelemetry import (
 
 logger = logging.getLogger(__name__)
 
+_WILDCARD = "*"
+
+
+def _resource_in_user_scope(user: UserIdentity, resource: AuthzResource) -> bool:
+    """
+    Check that the resource lies within the tenant and databases the
+    authenticated user is bound to. A user with no tenant/databases (or the
+    "*" wildcard) is unscoped. A resource that names no tenant/database is
+    not constrained on that dimension.
+    """
+    if (
+        user.tenant is not None
+        and user.tenant != _WILDCARD
+        and resource.tenant is not None
+        and resource.tenant != user.tenant
+    ):
+        return False
+    if (
+        user.databases is not None
+        and _WILDCARD not in user.databases
+        and resource.database is not None
+        and resource.database not in user.databases
+    ):
+        return False
+    return True
+
 
 class SimpleRBACAuthorizationProvider(ServerAuthorizationProvider):
     """
     A simple Role-Based Access Control (RBAC) authorization provider. This
     provider reads a configuration file that maps users to roles, and roles to
     actions. The provider then checks if the user has the action they are
-    attempting to perform.
+    attempting to perform, and that the target tenant/database is within the
+    tenant/databases the authentication provider bound the user to.
 
     For an example of an RBAC configuration file, see
     examples/basic_functionality/authz/authz.yaml.
@@ -58,12 +85,11 @@ class SimpleRBACAuthorizationProvider(ServerAuthorizationProvider):
     def authorize_or_raise(
         self, user: UserIdentity, action: AuthzAction, resource: AuthzResource
     ) -> None:
-        policy_decision = False
-        if (
+        policy_decision = (
             user.user_id in self._permissions
             and action in self._permissions[user.user_id]
-        ):
-            policy_decision = True
+            and _resource_in_user_scope(user, resource)
+        )
 
         logger.debug(
             f"Authorization decision: Access "
