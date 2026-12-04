@@ -37,7 +37,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 arrow = { workspace = true }
 bytes = { workspace = true }
-parquet = { workspace = true }
+parquet = { workspace = true, features = ["default"] }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 async-trait = { workspace = true }

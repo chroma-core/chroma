@@ -15,7 +15,7 @@ arrow = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 backon = { workspace = true }
-parquet = { workspace = true }
+parquet = { workspace = true, features = ["default"] }
 prost = { workspace = true }
 figment = { workspace = true }
 parking_lot = { workspace = true }

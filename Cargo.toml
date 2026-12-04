@@ -34,7 +34,7 @@ opentelemetry-otlp = { version = "0.27", features = ["http-proto"] }
 opentelemetry-http = { version = "0.27", features = ["reqwest-rustls"] }
 opentelemetry_sdk = { version = "0.27", features = ["rt-tokio"] }
 parking_lot = { version = "0.12.3", features = ["serde"] }
-parquet = { version = "60.2.0", features = ["async"] }
+parquet = { version = "60.2.0", default-features = false, features = ["async"] }
 pin-project = "1.1.10"
 prost = "0.14"
 prost-types = "0.14"
