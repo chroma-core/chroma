@@ -52,6 +52,7 @@ from chromadb.errors import (
     ChromaError,
     InvalidDimensionException,
     InvalidHTTPVersion,
+    NotFoundError,
     RateLimitError,
     QuotaError,
 )
@@ -71,6 +72,7 @@ from chromadb.server.fastapi.types import (
 )
 from starlette.datastructures import Headers
 import logging
+from uuid import UUID
 
 from chromadb.telemetry.product.events import ServerStartEvent
 from chromadb.utils.fastapi import fastapi_json_response, string_to_uuid as _uuid
@@ -187,6 +189,16 @@ class ChromaAPIRouter(fastapi.APIRouter):  # type: ignore
 
         kwargs["include_in_schema"] = include_in_schema(path)
         super().add_api_route(path, *args, **kwargs)
+
+
+# These actions take a collection name, or already look the collection up
+# within the requested tenant/database, so they need no ownership check.
+_NAME_OR_SCOPED_COLLECTION_ACTIONS = {
+    AuthzAction.CREATE_COLLECTION,
+    AuthzAction.GET_OR_CREATE_COLLECTION,
+    AuthzAction.GET_COLLECTION,
+    AuthzAction.DELETE_COLLECTION,
+}
 
 
 class FastAPI(Server):
@@ -542,13 +554,7 @@ class FastAPI(Server):
         if not self.authz_provider:
             return
 
-        authz_resource = AuthzResource(
-            tenant=tenant,
-            database=database,
-            collection=collection,
-        )
-
-        self.authz_provider.authorize_or_raise(user_identity, action, authz_resource)
+        self._authorize_or_raise(user_identity, action, tenant, database, collection)
         add_attributes_to_current_span(
             {
                 "tenant": tenant,
@@ -557,6 +563,49 @@ class FastAPI(Server):
             }
         )
         return
+
+    def _authorize_or_raise(
+        self,
+        user_identity: UserIdentity,
+        action: AuthzAction,
+        tenant: Optional[str],
+        database: Optional[str],
+        collection: Optional[str],
+    ) -> None:
+        """
+        Authorize the request, then make sure a collection addressed by ID
+        really lives in the tenant/database that was authorized. Data ops look
+        collections up by ID alone, so without this a user could name a
+        tenant they may access in the URL and pass another tenant's
+        collection ID (CVE-2026-45830/45831).
+        """
+        collection_id: Optional[UUID] = None
+        if action not in _NAME_OR_SCOPED_COLLECTION_ACTIONS:
+            try:
+                collection_id = UUID(str(collection))
+            except ValueError:
+                pass
+
+        if collection_id is not None:
+            # v1 ID routes carry no tenant/database; their data calls use the
+            # defaults, so authorize and check against those.
+            tenant = tenant or DEFAULT_TENANT
+            database = database or DEFAULT_DATABASE
+
+        cast(ServerAuthorizationProvider, self.authz_provider).authorize_or_raise(
+            user_identity,
+            action,
+            AuthzResource(tenant=tenant, database=database, collection=collection),
+        )
+
+        if collection_id is not None:
+            # One extra lookup per ID-addressed request, only when an authz
+            # provider is configured.
+            found = self._api.get_collection_by_id(
+                collection_id, tenant=cast(str, tenant), database=cast(str, database)
+            )
+            if found.tenant != tenant or found.database != database:
+                raise NotFoundError(f"Collection {collection_id} does not exist.")
 
     @trace_method("FastAPI.get_user_identity", OpenTelemetryGranularity.OPERATION)
     async def get_user_identity(
@@ -1726,13 +1775,7 @@ class FastAPI(Server):
         if not self.authz_provider:
             return (tenant, database)
 
-        authz_resource = AuthzResource(
-            tenant=tenant,
-            database=database,
-            collection=collection,
-        )
-
-        self.authz_provider.authorize_or_raise(user_identity, action, authz_resource)
+        self._authorize_or_raise(user_identity, action, tenant, database, collection)
         add_attributes_to_current_span(
             {
                 "tenant": tenant,

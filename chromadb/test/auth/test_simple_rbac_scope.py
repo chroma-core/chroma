@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Any, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -68,3 +68,85 @@ def test_missing_permission_still_denied() -> None:
         _provider().authorize_or_raise(
             _user("t1", ["db1"]), AuthzAction.DELETE, _res("t1", "db1")
         )
+
+
+_USERS = """
+users:
+  - {id: admin, role: admin, tenant: "*", databases: ["*"], tokens: [admin-token]}
+  - {id: alice, role: writer, tenant: ten1, databases: [db1], tokens: [alice-token]}
+"""
+_ROLES = """
+roles_mapping:
+  admin:
+    actions: ["tenant:create_tenant", "db:create_database", "db:create_collection", "db:get_or_create_collection",
+              "collection:add", "collection:get", "collection:count"]
+  writer:
+    actions: ["collection:add", "collection:get", "collection:count"]
+users:
+  - {id: admin, role: admin}
+  - {id: alice, role: writer}
+"""
+
+
+def test_server_blocks_cross_tenant_collection_access(tmp_path: Any) -> None:
+    """End to end: a ten1/db1 user can't reach a ten2 collection by any route."""
+    from fastapi.testclient import TestClient
+
+    from chromadb.config import Settings
+    from chromadb.server.fastapi import FastAPI
+
+    (tmp_path / "users.yaml").write_text(_USERS)
+    (tmp_path / "authz.yaml").write_text(_ROLES)
+    client = TestClient(
+        FastAPI(
+            Settings(
+                is_persistent=False,
+                chroma_server_authn_provider="chromadb.auth.token_authn.TokenAuthenticationServerProvider",
+                chroma_server_authn_credentials_file=str(tmp_path / "users.yaml"),
+                chroma_server_authz_provider="chromadb.auth.simple_rbac_authz.SimpleRBACAuthorizationProvider",
+                chroma_server_authz_config_file=str(tmp_path / "authz.yaml"),
+            )
+        ).app()
+    )
+    admin = {"Authorization": "Bearer admin-token"}
+    alice = {"Authorization": "Bearer alice-token"}
+    ids = {}
+    for tenant, db in [("ten1", "db1"), ("ten2", "db2")]:
+        base = f"/api/v2/tenants/{tenant}/databases/{db}"
+        assert client.post(
+            "/api/v2/tenants", json={"name": tenant}, headers=admin
+        ).is_success
+        assert client.post(
+            f"/api/v2/tenants/{tenant}/databases", json={"name": db}, headers=admin
+        ).is_success
+        ids[tenant] = client.post(
+            f"{base}/collections", json={"name": "docs"}, headers=admin
+        ).json()["id"]
+
+    victim = ids["ten2"]
+    attacks = [
+        f"/api/v2/tenants/ten2/databases/db2/collections/{victim}",  # names ten2
+        f"/api/v2/tenants/ten1/databases/db1/collections/{victim}",  # ten2 ID under ten1
+        f"/api/v1/collections/{victim}",  # v1: no tenant in URL
+    ]
+    for url in attacks:
+        assert client.post(
+            f"{url}/add", json={"ids": ["x"], "embeddings": [[1.0]]}, headers=alice
+        ).status_code in (403, 404), url
+        assert client.post(f"{url}/get", json={}, headers=alice).status_code in (
+            403,
+            404,
+        ), url
+
+    assert (
+        client.get(
+            f"/api/v2/tenants/ten2/databases/db2/collections/{victim}/count",
+            headers=admin,
+        ).json()
+        == 0
+    )
+    own = f"/api/v2/tenants/ten1/databases/db1/collections/{ids['ten1']}"
+    assert client.post(
+        f"{own}/add", json={"ids": ["x"], "embeddings": [[1.0]]}, headers=alice
+    ).is_success
+    assert client.get(f"{own}/count", headers=alice).json() == 1
