@@ -12,7 +12,7 @@ bincode = { workspace = true }
 criterion = { workspace = true }
 futures = { workspace = true }
 indicatif = { workspace = true }
-parquet = { workspace = true }
+parquet = { workspace = true, features = ["default"] }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

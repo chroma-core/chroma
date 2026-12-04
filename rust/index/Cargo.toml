@@ -20,7 +20,7 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 parking_lot = { workspace = true }
 arrow = { workspace = true }
-parquet = { workspace = true }
+parquet = { workspace = true, features = ["default"] }
 serde = { workspace = true }
 tantivy = { workspace = true }
 tokio = { workspace = true }

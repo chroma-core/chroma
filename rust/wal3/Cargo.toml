@@ -11,7 +11,9 @@ futures = { workspace = true }
 google-cloud-spanner = { workspace = true }
 google-cloud-gax = { workspace = true }
 opentelemetry = { workspace = true }
-parquet = { workspace = true }
+# WAL fragments use Snappy. Keep Parquet's optional Zstd dependency out of
+# standalone WAL3 builds.
+parquet = { workspace = true, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "base64", "simdutf8"] }
 prost-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

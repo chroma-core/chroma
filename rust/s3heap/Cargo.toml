@@ -10,7 +10,7 @@ backon = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
-parquet = { workspace = true }
+parquet = { workspace = true, features = ["default"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
