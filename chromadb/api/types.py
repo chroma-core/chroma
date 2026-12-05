@@ -959,16 +959,20 @@ class DefaultEmbeddingFunction(EmbeddingFunction[Documents]):
     """Default embedding function that delegates to ONNXMiniLM_L6_V2."""
 
     def __init__(self) -> None:
+        self._ef: Optional[EmbeddingFunction[Documents]] = None
         if is_thin_client:
             return
 
     def __call__(self, input: Documents) -> Embeddings:
-        # Import here to avoid circular imports
-        from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import (
-            ONNXMiniLM_L6_V2,
-        )
+        if self._ef is None:
+            # Import here to avoid circular imports
+            from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import (
+                ONNXMiniLM_L6_V2,
+            )
 
-        return ONNXMiniLM_L6_V2()(input)
+            self._ef = ONNXMiniLM_L6_V2()
+
+        return self._ef(input)
 
     @staticmethod
     def build_from_config(config: Dict[str, Any]) -> "DefaultEmbeddingFunction":
