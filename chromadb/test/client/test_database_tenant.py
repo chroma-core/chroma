@@ -1,7 +1,7 @@
 import pytest
 from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
 from chromadb.test.conftest import ClientFactories
-from chromadb.errors import InvalidArgumentError
+from chromadb.errors import InvalidArgumentError, NotFoundError
 from chromadb.api.types import GetResult
 from typing import Dict, Any
 import numpy as np
@@ -67,6 +67,21 @@ def test_database_tenant_collections(client_factories: ClientFactories) -> None:
     client.delete_collection("collection")
     collections = client.list_collections()
     assert len(collections) == 0
+
+
+def test_create_collection_with_missing_database(
+    client_factories: ClientFactories,
+) -> None:
+    """https://github.com/chroma-core/chroma/issues/2892"""
+    client = client_factories.create_client_from_system()
+    client.reset()
+
+    # Skip client-side set_database validation to exercise the server-side
+    # create path, as a raw HTTP request with an unknown database would.
+    client.database = "missing_db"
+
+    with pytest.raises(NotFoundError, match="missing_db"):
+        client.create_collection("collection")
 
 
 def test_database_collections_add(client_factories: ClientFactories) -> None:
