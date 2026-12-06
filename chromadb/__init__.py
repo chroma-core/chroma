@@ -237,7 +237,7 @@ def RustClient(
     database: str = DEFAULT_DATABASE,
 ) -> ClientAPI:
     """
-    Creates an ephemeral or persistance instance of Chroma that saves to disk.
+    Creates an ephemeral or persistence instance of Chroma that saves to disk.
     This is useful for testing and development, but not recommended for production use.
 
     Args:
