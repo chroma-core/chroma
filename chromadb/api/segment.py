@@ -234,6 +234,11 @@ class SegmentAPI(ServerAPI):
         if metadata is not None:
             validate_metadata(metadata)
 
+        # Validate the parent before creating the collection. Without this,
+        # an unknown database can reach SysDB as a null database_id and return
+        # a successful collection or a misleading constraint error.
+        self.get_database(name=database, tenant=tenant)
+
         # TODO: remove backwards compatibility in naming requirements
         check_index_name(name)
 
