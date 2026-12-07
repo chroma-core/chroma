@@ -13,6 +13,8 @@ def _transform_embeddings(
     """
     if embeddings is None:
         return None
+    if len(embeddings) == 0:
+        return []
     return (
         [emb.tolist() for emb in embeddings]
         if isinstance(embeddings[0], np.ndarray)
