@@ -11,6 +11,8 @@ class LRUCache(Generic[K, V]):
     for a callback to be invoked when an item is evicted from the cache."""
 
     def __init__(self, capacity: int, callback: Optional[Callable[[K, V], Any]] = None):
+        if capacity <= 0:
+            raise ValueError("capacity must be positive")
         self.capacity = capacity
         self.cache: OrderedDict[K, V] = OrderedDict()
         self.callback = callback
