@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from typing import List, Dict, Any, cast, Union
 from chromadb.utils.results import (
     _transform_embeddings,
@@ -182,3 +183,20 @@ def test_get_result_to_df_with_missing_fields() -> None:
     assert df["document"].tolist() == ["doc1", "doc2"]
     assert "metadata" not in df.columns
     assert "embedding" not in df.columns
+
+
+@pytest.mark.parametrize("embeddings", [[], np.array([]), np.empty((0, 3))])
+def test_get_result_to_df_with_empty_embeddings(embeddings: Any) -> None:
+    get_result: GetResult = {
+        "ids": [],
+        "embeddings": embeddings,
+        "documents": None,
+        "metadatas": None,
+        "uris": None,
+        "data": None,
+        "included": ["embeddings"],
+    }
+    df = get_result_to_df(get_result)
+    assert df.empty
+    assert list(df.columns) == ["embedding"]
+    assert df.index.name == "id"
