@@ -28,11 +28,12 @@ def assign(
         )
     if len(members) == 0:
         raise ValueError("Cannot assign key to empty memberlist")
-    if len(members) == 1:
-        # Don't copy the input list for some safety
-        return [members[0]]
     if key == "":
         raise ValueError("Cannot assign empty key")
+    if replication == 0:
+        return []
+    if len(members) == 1 and replication == 1:
+        return [members[0]]
 
     member_score_heap: List[Tuple[int, Member]] = []
     for member in members:
