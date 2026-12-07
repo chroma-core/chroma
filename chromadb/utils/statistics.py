@@ -127,6 +127,8 @@ def get_statistics(
     collection: "Collection",
     stats_collection_name: str,
     keys: Optional[OneOrMany[str]] = None,
+    *,
+    group_by_type: bool = False,
 ) -> Dict[str, Any]:
     """Get the current statistics for a collection.
 
@@ -139,6 +141,9 @@ def get_statistics(
         keys: Optional metadata key(s) to filter statistics for. Can be a single key
               string or a list of keys. If provided, only returns statistics for
               those specific keys.
+        group_by_type: Group counts by metadata type and stored value. For example,
+                       integer 1 and string "1" are returned under separate
+                       "int" and "str" keys. Defaults to False.
 
     Returns:
         Dict[str, Any]: A dictionary with the structure:
@@ -155,6 +160,11 @@ def get_statistics(
                     "total_count": count
                 }
             }
+
+        With group_by_type=True, the "statistics" mapping is indexed by
+        metadata key, then type, then stored value. Sparse vector labels,
+        when present, are returned alongside the count as "value_label"
+        rather than used as keys. The summary has the same shape in either mode.
 
     Example:
         >>> attach_statistics_function(collection, "my_collection_statistics")
@@ -216,6 +226,7 @@ def get_statistics(
 
     # Get all statistics records by paginating through the stats collection
     stats: Dict[str, Dict[str, Dict[str, int]]] = defaultdict(lambda: defaultdict(dict))
+    typed_stats: Dict[str, Dict[str, Dict[str, Dict[str, Any]]]] = defaultdict(dict)
     summary: Dict[str, Any] = {}
 
     offset = 0
@@ -254,6 +265,15 @@ def get_statistics(
                 if meta_key == "summary":
                     if value == "total_count":
                         summary["total_count"] = count
+                elif group_by_type:
+                    assert isinstance(meta_key, str)
+                    assert isinstance(value_type, str)
+                    assert isinstance(value, str)
+                    assert isinstance(count, int)
+                    entry: Dict[str, Any] = {"count": count}
+                    if value_label is not None:
+                        entry["value_label"] = value_label
+                    typed_stats[meta_key].setdefault(value_type, {})[value] = entry
                 else:
                     # Prioritize value_label if present, otherwise use value
                     stats_key = value_label if value_label is not None else value
@@ -265,7 +285,9 @@ def get_statistics(
         # Advance to next page using the actual number of items returned
         offset += len(metadatas)
 
-    result = {"statistics": dict(stats)}
+    result: Dict[str, Any] = {
+        "statistics": dict(typed_stats if group_by_type else stats)
+    }
     if summary:
         result["summary"] = summary
 
