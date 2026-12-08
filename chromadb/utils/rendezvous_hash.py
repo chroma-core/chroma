@@ -22,6 +22,8 @@ def assign(
         A list of members that the key has been assigned to
     """
 
+    if replication < 0:
+        raise ValueError("Replication factor cannot be negative")
     if replication > len(members):
         raise ValueError(
             "Replication factor cannot be greater than the number of members"
@@ -32,8 +34,6 @@ def assign(
         raise ValueError("Cannot assign empty key")
     if replication == 0:
         return []
-    if len(members) == 1 and replication == 1:
-        return [members[0]]
 
     member_score_heap: List[Tuple[int, Member]] = []
     for member in members:
