@@ -92,7 +92,7 @@ The embeddings are written by hand to keep the example short. In an application,
 
 ### Hybrid search
 
-On [distributed Chroma](/reference/architecture/distributed), with `Distributed=true` in the connection string, the provider also creates a BM25 index for each full-text indexed `string` property, and `HybridSearchAsync` fuses the vector search with a BM25 search of keywords. A single-node Chroma server has no BM25 indexes, and `HybridSearchAsync` throws.
+On [distributed Chroma](/reference/architecture/distributed), the engine behind Chroma Cloud, with `Distributed=true` in the connection string, the provider also creates a BM25 index for each full-text indexed `string` property, and `HybridSearchAsync` fuses the vector search with a BM25 search of keywords. A single-node Chroma server has no BM25 indexes, and `HybridSearchAsync` throws.
 
 ```csharp C#
 var hybridSearchCollection = (IKeywordHybridSearchable<Hotel>)collection;
