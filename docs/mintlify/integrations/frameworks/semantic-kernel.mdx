@@ -1,0 +1,118 @@
+---
+title: Semantic Kernel
+---
+
+[Semantic Kernel](https://learn.microsoft.com/semantic-kernel/) is Microsoft's open-source SDK for building AI agents and applications. In .NET, it stores and searches vectors through [Microsoft.Extensions.VectorData](https://learn.microsoft.com/dotnet/ai/vector-stores/overview). The Chroma provider is [CommunityToolkit.VectorData.Chroma](https://www.nuget.org/packages/CommunityToolkit.VectorData.Chroma), from the [AI Community Toolkit](https://github.com/CommunityToolkit/AI) of the .NET Foundation. It is built on [ChromaDotNet.Client](https://www.nuget.org/packages/ChromaDotNet.Client), a community .NET client for the Chroma API. The Semantic Kernel documentation describes the provider on its [Chroma connector page](https://learn.microsoft.com/semantic-kernel/concepts/vector-store-connectors/out-of-the-box-connectors/chroma-connector?pivots=programming-language-csharp).
+
+Semantic Kernel for Python has its own Chroma connector, described in the [Semantic Kernel documentation](https://learn.microsoft.com/semantic-kernel/concepts/vector-store-connectors/out-of-the-box-connectors/chroma-connector?pivots=programming-language-python).
+
+## Setup
+
+<Steps titleSize="h3">
+  <Step title="Run Chroma">
+    ```bash
+    docker run -p 8000:8000 chromadb/chroma
+    ```
+  </Step>
+
+  <Step title="Install the package">
+    ```bash
+    dotnet add package CommunityToolkit.VectorData.Chroma --prerelease
+    ```
+  </Step>
+
+  <Step title="Create the vector store">
+    ```csharp C#
+    using ChromaDB.Client;
+    using CommunityToolkit.VectorData.Chroma;
+
+    var vectorStore = new ChromaVectorStore(
+        new ChromaClient("http://localhost:8000"),
+        ownsClient: true);
+    ```
+  </Step>
+</Steps>
+
+## Use it with Semantic Kernel
+
+Register the vector store in the services of the kernel. The Semantic Kernel components that take a `VectorStore` then use Chroma:
+
+```csharp C#
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.SemanticKernel;
+
+var kernelBuilder = Kernel.CreateBuilder();
+kernelBuilder.Services.AddChromaVectorStore("http://localhost:8000");
+```
+
+For [distributed Chroma](/reference/architecture/distributed), the connection string also says so: `Endpoint=<gateway address>;Distributed=true`.
+
+## Example: store and search records
+
+A record type maps its key to the Chroma record id, its data properties to the metadata, and its vector to the embedding. A `string` property with `IsFullTextIndexed` is also stored as the Chroma document.
+
+```csharp C#
+using Microsoft.Extensions.VectorData;
+
+public sealed class Hotel
+{
+    [VectorStoreKey]
+    public string HotelId { get; set; } = "";
+
+    [VectorStoreData]
+    public string HotelName { get; set; } = "";
+
+    [VectorStoreData(IsFullTextIndexed = true)]
+    public string Description { get; set; } = "";
+
+    [VectorStoreVector(4, DistanceFunction = DistanceFunction.CosineSimilarity)]
+    public ReadOnlyMemory<float>? DescriptionEmbedding { get; set; }
+}
+```
+
+```csharp C#
+var collection = vectorStore.GetCollection<string, Hotel>("hotels");
+await collection.EnsureCollectionExistsAsync();
+
+await collection.UpsertAsync(new Hotel
+{
+    HotelId = "h1",
+    HotelName = "Hotel Happy",
+    Description = "A place where everyone can be happy.",
+    DescriptionEmbedding = new float[] { 0.9f, 0.1f, 0.1f, 0.1f },
+});
+
+await foreach (var result in collection.SearchAsync(new float[] { 0.8f, 0.2f, 0.1f, 0.1f }, top: 3))
+{
+    Console.WriteLine($"{result.Record.HotelName}: {result.Score}");
+}
+```
+
+The embeddings are written by hand to keep the example short. In an application, set an `IEmbeddingGenerator` of [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai) in `ChromaVectorStoreOptions.EmbeddingGenerator`, and the vector store computes them.
+
+### Hybrid search
+
+On [distributed Chroma](/reference/architecture/distributed), the engine behind Chroma Cloud, with `Distributed=true` in the connection string, the provider also creates a BM25 index for each full-text indexed `string` property, and `HybridSearchAsync` fuses the vector search with a BM25 search of keywords. A single-node Chroma server has no BM25 indexes, and `HybridSearchAsync` throws.
+
+```csharp C#
+var hybridSearchCollection = (IKeywordHybridSearchable<Hotel>)collection;
+
+await foreach (var result in hybridSearchCollection.HybridSearchAsync(
+    new float[] { 0.8f, 0.2f, 0.1f, 0.1f }, ["happy", "place"], top: 3))
+{
+    Console.WriteLine($"{result.Record.HotelName}: {result.Score}");
+}
+```
+
+## Limitations
+
+- Chroma metadata has no null values: a data property with a null value is not stored, and is read back as null.
+- Chroma does not store empty arrays and lists, so they are read back as null.
+- Array and list data properties need Chroma 1.5.0 or later.
+
+## Resources
+
+- [Semantic Kernel documentation](https://learn.microsoft.com/semantic-kernel/)
+- [Microsoft.Extensions.VectorData overview](https://learn.microsoft.com/dotnet/ai/vector-stores/overview)
+- [CommunityToolkit.VectorData.Chroma on NuGet](https://www.nuget.org/packages/CommunityToolkit.VectorData.Chroma)
+- [Semantic Kernel samples with Chroma](https://github.com/ChromaDotNet/ChromaDB.SemanticKernel.Sample): vector search, hybrid search, and an agent that answers from documents stored in Chroma.
