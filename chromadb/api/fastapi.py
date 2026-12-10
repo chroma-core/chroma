@@ -1,4 +1,4 @@
-import orjson
+from chromadb.utils import json as orjson
 import logging
 from typing import Any, Dict, Mapping, Optional, cast, Tuple, List
 from typing import Sequence

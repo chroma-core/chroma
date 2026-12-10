@@ -11,7 +11,7 @@ onnxruntime>=1.14.1
 opentelemetry-api>=1.24.0
 opentelemetry-exporter-otlp-proto-grpc>=1.24.0
 opentelemetry-sdk>=1.24.0
-orjson>=3.9.12
+meteorjson>=3.13.0; python_version >= '3.10'
 overrides>=7.3.1
 pybase64>=1.4.1
 pydantic>=2.0
