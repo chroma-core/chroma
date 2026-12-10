@@ -370,6 +370,7 @@ export class CollectionImpl implements Collection {
   private _name: string;
   private _metadata: CollectionMetadata | undefined;
   private _configuration: CollectionConfiguration;
+  private pendingModification = Promise.resolve();
   protected _embeddingFunction: EmbeddingFunction | undefined;
   protected _schema: Schema | undefined;
 
@@ -1059,27 +1060,44 @@ export class CollectionImpl implements Collection {
     name,
     metadata,
     configuration,
-  }: {
-    name?: string;
-    metadata?: CollectionMetadata;
-    configuration?: UpdateCollectionConfiguration;
-  }): Promise<void> {
-    if (name) this.name = name;
+  }: Parameters<Collection["modify"]>[0]): Promise<void> {
+    const modification = this.pendingModification.then(() =>
+      this.applyModification({ name, metadata, configuration }),
+    );
+    // Let queued updates proceed after a failure.
+    this.pendingModification = modification.catch(() => {});
+    return modification;
+  }
 
-    if (metadata) {
-      validateMetadata(metadata);
-      this.metadata = metadata;
-    }
+  private async applyModification({
+    name,
+    metadata,
+    configuration,
+  }: Parameters<Collection["modify"]>[0]): Promise<void> {
+    validateMetadata(metadata);
 
     const { updateConfiguration, updateEmbeddingFunction } = configuration
       ? await processUpdateCollectionConfig({
-          collectionName: this.name,
+          collectionName: name || this.name,
           currentConfiguration: this.configuration,
           newConfiguration: configuration,
           currentEmbeddingFunction: this.embeddingFunction,
           client: this.chromaClient,
         })
       : {};
+
+    await CollectionService.updateCollection({
+      client: this.apiClient,
+      path: await this.path(),
+      body: {
+        new_name: name,
+        new_metadata: serializeMetadata(metadata),
+        new_configuration: updateConfiguration,
+      },
+    });
+
+    if (name) this.name = name;
+    if (metadata) this.metadata = metadata;
 
     if (updateEmbeddingFunction) {
       this.embeddingFunction = updateEmbeddingFunction;
@@ -1092,16 +1110,6 @@ export class CollectionImpl implements Collection {
         embeddingFunction: updateConfiguration.embedding_function,
       };
     }
-
-    await CollectionService.updateCollection({
-      client: this.apiClient,
-      path: await this.path(),
-      body: {
-        new_name: name,
-        new_metadata: serializeMetadata(metadata),
-        new_configuration: updateConfiguration,
-      },
-    });
   }
 
   public async fork({ name }: { name: string }): Promise<Collection> {
