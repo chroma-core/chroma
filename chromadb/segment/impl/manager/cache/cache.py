@@ -78,8 +78,8 @@ class SegmentLRUCache(BasicCache):
     @override
     def get(self, key: uuid.UUID) -> Optional[Segment]:
         with self.lock:
-            self._upsert_key(key)
             if key in self.cache:
+                self._upsert_key(key)
                 return self.cache[key]
             else:
                 return None
@@ -99,15 +99,16 @@ class SegmentLRUCache(BasicCache):
             item_size = self.size_func(key)
             key_sizes = {key: self.size_func(key) for key in self.cache}
             total_size = sum(key_sizes.values())
-            index = 0
-            # Evict items if capacity is exceeded
-            while total_size + item_size > self.capacity and len(self.history) > index:
-                key_delete = self.history[index]
-                if key_delete in self.cache:
-                    self.callback(key_delete, self.cache[key_delete])
-                    del self.cache[key_delete]
+            # Evict least recently used items until the new item fits.
+            # history only holds keys that are in the cache, so evicted keys are
+            # dropped from it too and it can't grow past the cache size.
+            while total_size + item_size > self.capacity and self.history:
+                key_delete = self.history.pop(0)
+                evicted = self.cache.pop(key_delete, None)
+                if evicted is not None:
+                    if self.callback is not None:
+                        self.callback(key_delete, evicted)
                     total_size -= key_sizes[key_delete]
-                index += 1
 
             self.cache[key] = value
             self._upsert_key(key)
