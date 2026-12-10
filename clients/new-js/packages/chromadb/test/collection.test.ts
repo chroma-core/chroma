@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import { ChromaClient } from "../src";
 import { ChromaNotFoundError } from "../src/errors";
 import { DefaultEmbeddingFunction } from "@chroma-core/default-embed";
@@ -66,6 +66,95 @@ describe("collections", () => {
     });
     expect(collection5.name).toBe(new_name);
     expect(collection5.metadata).toEqual(new_metadata);
+  });
+
+  test("keeps collection fields unchanged when a modification is rejected", async () => {
+    const currentEmbeddingFunction = new DefaultEmbeddingFunction();
+    const collection = await client.createCollection({
+      name: "original",
+      metadata: { stage: "original" },
+      configuration: { hnsw: { ef_search: 10 } },
+      embeddingFunction: currentEmbeddingFunction,
+    });
+    const occupied = await client.createCollection({ name: "occupied" });
+    const metadata = { stage: "updated" };
+    const hnsw = { ef_search: 20 };
+    const replacementEmbeddingFunction = new DefaultEmbeddingFunction();
+
+    await expect(
+      collection.modify({
+        name: occupied.name,
+        metadata,
+        configuration: {
+          hnsw,
+          embeddingFunction: replacementEmbeddingFunction,
+        },
+      }),
+    ).rejects.toThrow(/unique|already exists/i);
+
+    expect(collection.name).toBe("original");
+    expect(collection.metadata).toEqual({ stage: "original" });
+    expect(collection.configuration.hnsw?.ef_search).toBe(10);
+    expect(collection.embeddingFunction).toBe(currentEmbeddingFunction);
+
+    await collection.modify({
+      name: "renamed",
+      metadata,
+      configuration: { hnsw, embeddingFunction: replacementEmbeddingFunction },
+    });
+    expect(collection.name).toBe("renamed");
+    expect(collection.metadata).toEqual(metadata);
+    expect(collection.configuration.hnsw?.ef_search).toBe(20);
+    expect(collection.embeddingFunction).toBe(replacementEmbeddingFunction);
+
+    const reloaded = await client.getCollection({ name: "renamed" });
+    expect(reloaded.id).toBe(collection.id);
+    expect(reloaded.metadata).toEqual(metadata);
+    expect(reloaded.configuration.hnsw?.ef_search).toBe(20);
+  });
+
+  test("runs a queued modification after the first one is rejected", async () => {
+    const collection = await client.createCollection({ name: "original" });
+    await client.createCollection({ name: "occupied" });
+    let receiveFirstResponse!: () => void;
+    const firstResponseReceived = new Promise<void>((resolve) => {
+      receiveFirstResponse = resolve;
+    });
+    let releaseFirstResponse!: () => void;
+    const firstResponseReleased = new Promise<void>((resolve) => {
+      releaseFirstResponse = resolve;
+    });
+    const fetch = globalThis.fetch;
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(async (...args) => {
+        const response = await fetch(...args);
+        receiveFirstResponse();
+        await firstResponseReleased;
+        return response;
+      });
+
+    const first = collection.modify({ name: "occupied" });
+    const rejected = expect(first).rejects.toThrow(/unique|already exists/i);
+    const pending = [first];
+    try {
+      await Promise.race([firstResponseReceived, first]);
+      const update = { name: "second" };
+      pending.push(collection.modify(update));
+      update.name = "unused";
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      releaseFirstResponse();
+      await Promise.all([rejected, pending[1]]);
+    } finally {
+      releaseFirstResponse();
+      await Promise.allSettled([...pending, rejected]);
+      fetchSpy.mockRestore();
+    }
+
+    expect(collection.name).toBe("second");
+    const reloaded = await client.getCollection({ name: "second" });
+    expect(reloaded.id).toBe(collection.id);
   });
 
   test("it should store metadata", async () => {
