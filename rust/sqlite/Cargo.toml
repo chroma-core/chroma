@@ -11,6 +11,7 @@ sea-query-binder = { workspace = true, features = ["sqlx-sqlite"] }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["regexp"] }
 tempfile = { workspace = true }
+tracing = { workspace = true }
 pyo3 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

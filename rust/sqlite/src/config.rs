@@ -133,6 +133,39 @@ impl Configurable<SqliteDBConfig, SqliteCreationError> for SqliteDb {
             MigrationMode::Validate => db.validate_all_migrations().await?,
         }
 
+        // Refresh planner statistics for persistent databases. Without
+        // sqlite_stat1 rows the query planner has no cardinality estimates
+        // and can pick poor plans for metadata-filtered queries (see
+        // https://github.com/chroma-core/chroma/issues/8068). The 0x10000
+        // bit makes PRAGMA optimize examine all tables and ANALYZE those
+        // lacking statistics (SQLite >= 3.46, as bundled by sqlx), with
+        // analysis_limit capping the work per index; unlike an
+        // unconditional ANALYZE it does not rewrite existing statistics
+        // on every open. Statistics are only a performance optimization,
+        // so a failure here must not block startup.
+        if config.url.is_some() {
+            match db.get_conn().acquire().await {
+                Ok(mut conn) => {
+                    let result = async {
+                        sqlx::query("PRAGMA analysis_limit=400")
+                            .execute(&mut *conn)
+                            .await?;
+                        sqlx::query("PRAGMA optimize=0x10002")
+                            .execute(&mut *conn)
+                            .await?;
+                        Ok::<(), sqlx::Error>(())
+                    }
+                    .await;
+                    if let Err(err) = result {
+                        tracing::warn!(error = %err, "failed to refresh sqlite planner statistics");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to acquire connection to refresh sqlite planner statistics");
+                }
+            }
+        }
+
         registry.register(db.clone());
         Ok(db)
     }
@@ -158,5 +191,50 @@ mod tests {
         let _retrieved_db = registry
             .get::<SqliteDb>()
             .expect("To be able to retrieve the db");
+    }
+
+    #[tokio::test]
+    async fn test_persistent_db_populates_planner_statistics_on_open() {
+        let config = SqliteDBConfig {
+            url: new_test_db_persist_path(),
+            hash_type: MigrationHash::SHA256,
+            migration_mode: MigrationMode::Apply,
+        };
+
+        // Create a table with an index and some rows, then close without
+        // ever running ANALYZE, mimicking a database written by an older
+        // version.
+        let registry = Registry::new();
+        let db = SqliteDb::try_from_config(&config, &registry).await.unwrap();
+        sqlx::query("CREATE TABLE stats_probe (id INTEGER PRIMARY KEY, k TEXT)")
+            .execute(db.get_conn())
+            .await
+            .unwrap();
+        sqlx::query("CREATE INDEX stats_probe_k ON stats_probe (k)")
+            .execute(db.get_conn())
+            .await
+            .unwrap();
+        for i in 0..100 {
+            sqlx::query("INSERT INTO stats_probe (k) VALUES (?)")
+                .bind(format!("key-{i}"))
+                .execute(db.get_conn())
+                .await
+                .unwrap();
+        }
+        sqlx::query("DROP TABLE IF EXISTS sqlite_stat1")
+            .execute(db.get_conn())
+            .await
+            .unwrap();
+        db.close().await;
+
+        // Reopening the persistent database should populate sqlite_stat1.
+        let registry = Registry::new();
+        let db = SqliteDb::try_from_config(&config, &registry).await.unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'stats_probe'")
+                .fetch_one(db.get_conn())
+                .await
+                .unwrap();
+        assert!(count > 0, "expected sqlite_stat1 rows for stats_probe");
     }
 }
