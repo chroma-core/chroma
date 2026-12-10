@@ -1,6 +1,6 @@
 from typing import Any, Callable, Dict, List
 
-import orjson
+from chromadb.utils import json as orjson
 import pytest
 from anyio import to_thread
 

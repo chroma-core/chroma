@@ -1,7 +1,7 @@
 from typing import Any, Dict, Mapping, Optional, TypeVar
 from urllib.parse import quote, urlparse, urlunparse
 import logging
-import orjson as json
+from chromadb.utils import json
 import httpx
 
 import chromadb.errors as errors

@@ -10,7 +10,7 @@ from typing import (
     Tuple,
 )
 import fastapi
-import orjson
+from chromadb.utils import json as orjson
 from anyio import (
     to_thread,
     CapacityLimiter,
@@ -18,7 +18,7 @@ from anyio import (
 from fastapi import FastAPI as _FastAPI, Response, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import ORJSONResponse
+from chromadb.utils.fastapi import ChromaJSONResponse
 from fastapi.routing import APIRoute
 from fastapi import HTTPException, status
 from functools import wraps
@@ -127,18 +127,18 @@ async def catch_exceptions_middleware(
     except ChromaError as e:
         return fastapi_json_response(e)
     except ValueError as e:
-        return ORJSONResponse(
+        return ChromaJSONResponse(
             content={"error": "InvalidArgumentError", "message": str(e)},
             status_code=400,
         )
     except TypeError as e:
-        return ORJSONResponse(
+        return ChromaJSONResponse(
             content={"error": "InvalidArgumentError", "message": str(e)},
             status_code=400,
         )
     except Exception as e:
         logger.exception(e)
-        return ORJSONResponse(content={"error": repr(e)}, status_code=500)
+        return ChromaJSONResponse(content={"error": repr(e)}, status_code=500)
 
 
 async def check_http_version_middleware(
@@ -193,7 +193,9 @@ class FastAPI(Server):
     def __init__(self, settings: Settings):
         ProductTelemetryClient.SERVER_CONTEXT = ServerContext.FASTAPI
         # https://fastapi.tiangolo.com/advanced/custom-response/#use-orjsonresponse
-        self._app = fastapi.FastAPI(debug=True, default_response_class=ORJSONResponse)
+        self._app = fastapi.FastAPI(
+            debug=True, default_response_class=ChromaJSONResponse
+        )
         self._system = System(settings)
         self._api: ServerAPI = self._system.instance(ServerAPI)
 
@@ -462,8 +464,8 @@ class FastAPI(Server):
 
     async def rate_limit_exception_handler(
         self, request: Request, exc: RateLimitError
-    ) -> ORJSONResponse:
-        return ORJSONResponse(
+    ) -> ChromaJSONResponse:
+        return ChromaJSONResponse(
             status_code=429,
             content={"message": "Rate limit exceeded."},
         )
@@ -473,8 +475,8 @@ class FastAPI(Server):
 
     async def quota_exception_handler(
         self, request: Request, exc: QuotaError
-    ) -> ORJSONResponse:
-        return ORJSONResponse(
+    ) -> ChromaJSONResponse:
+        return ChromaJSONResponse(
             status_code=400,
             content={"message": exc.message()},
         )

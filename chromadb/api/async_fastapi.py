@@ -1,7 +1,7 @@
 import asyncio
 from uuid import UUID
 import urllib.parse
-import orjson
+from chromadb.utils import json as orjson
 from typing import Any, Mapping, Optional, cast, Tuple, Sequence, Dict, List
 import logging
 import httpx

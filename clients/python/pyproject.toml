@@ -24,7 +24,7 @@ dependencies = [
   'typing_extensions >= 4.5.0',
   'tenacity>=8.2.3',
   'PyYAML>=6.0.0',
-  'orjson>=3.9.12',
+  'meteorjson>=3.13.0; python_version >= "3.10"',
   'httpx>=0.27.0',
   'jsonschema>=4.19.0',
   'pybase64>=1.4.1',
