@@ -3,7 +3,8 @@ from chromadb.api.types import (
     SparseVectors,
     Documents,
 )
-from typing import Dict, Any, TypedDict, Optional
+from typing import Dict, Any, TypedDict, Optional, Tuple
+import json
 import numpy as np
 from typing import cast, Literal
 from chromadb.utils.embedding_functions.config_validation import (
@@ -21,7 +22,7 @@ class HuggingFaceSparseEmbeddingFunctionQueryConfig(TypedDict):
 
 class HuggingFaceSparseEmbeddingFunction(SparseEmbeddingFunction[Documents]):
     # Since we do dynamic imports we have to type this as Any
-    models: Dict[str, Any] = {}
+    models: Dict[Tuple[str, str, str], Any] = {}
 
     def __init__(
         self,
@@ -56,11 +57,18 @@ class HuggingFaceSparseEmbeddingFunction(SparseEmbeddingFunction[Documents]):
                 raise ValueError(f"Keyword argument {key} is not a primitive type")
         self.kwargs = kwargs
 
-        if model_name not in self.models:
-            self.models[model_name] = SparseEncoder(
+        # kwargs such as revision change the loaded weights, so they are part
+        # of the cache key along with the device.
+        cache_key = (
+            model_name,
+            device,
+            json.dumps(kwargs, sort_keys=True, default=str),
+        )
+        if cache_key not in self.models:
+            self.models[cache_key] = SparseEncoder(
                 model_name_or_path=model_name, device=device, **kwargs
             )
-        self._model = self.models[model_name]
+        self._model = self.models[cache_key]
 
     def __call__(self, input: Documents) -> SparseVectors:
         """Generate embeddings for the given documents.
