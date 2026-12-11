@@ -502,9 +502,9 @@ metrics = [
 ```typescript TypeScript
 const k = 10;
 
-const results = collection.query({
-    query_texts: testQueries.map(testCase => testCase.query),
-    n_results: k,
+const results = await collection.query({
+    queryTexts: testQueries.map(testCase => testCase.query),
+    nResults: k,
 });
 
 const metrics = results.ids.map((chunkIds: string[], i: number) => ({
