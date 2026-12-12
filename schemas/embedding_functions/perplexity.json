@@ -14,7 +14,10 @@
       "description": "Parameter api_key_env_var for the perplexity embedding function"
     },
     "dimensions": {
-      "type": "number",
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "Matryoshka dimension (128-1024 for 0.6b, 128-2560 for 4b)"
     }
   },

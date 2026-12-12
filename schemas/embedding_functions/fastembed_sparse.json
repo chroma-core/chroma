@@ -18,7 +18,10 @@
             "description": "Task to perform, can be 'document' or 'query'"
         },
         "query_config": {
-            "type": "object",
+            "type": [
+                "object",
+                "null"
+            ],
             "description": "Configuration for the query",
             "properties": {
                 "task": {
