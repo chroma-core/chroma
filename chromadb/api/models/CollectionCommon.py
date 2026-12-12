@@ -206,6 +206,46 @@ class CollectionCommon(Generic[ClientT]):
     def get_model(self) -> CollectionModel:
         return self._model
 
+    def _validate_no_zero_embeddings_for_cosine(
+        self, embeddings: Optional[Any]
+    ) -> None:
+        """Reject zero vectors in a cosine collection.
+
+        Cosine distance is undefined for a zero-norm vector; accepting one
+        silently produces distance 1.0 against everything, so ranking ties
+        and client-side distance filtering break without any error. Zero
+        vectors remain valid for l2/ip collections, where they are
+        well-defined.
+        """
+        if embeddings is None or len(embeddings) == 0:
+            return
+        space = None
+        try:
+            configuration = self.configuration
+        except Exception:
+            configuration = None
+        if configuration:
+            for index_config in (
+                configuration.get("hnsw"),
+                configuration.get("spann"),
+            ):
+                if index_config and index_config.get("space"):
+                    space = index_config["space"]
+                    break
+        if space is None and self.metadata:
+            space = self.metadata.get("hnsw:space")
+        if space != "cosine":
+            return
+        for i, embedding in enumerate(embeddings):
+            if embedding is None:
+                continue
+            if not np.any(np.asarray(embedding)):
+                raise ValueError(
+                    f"Embedding at position {i} is a zero vector, which has "
+                    "no defined cosine distance; zero vectors cannot be "
+                    "used with a cosine collection"
+                )
+
     @validation_context("add")
     def _validate_and_prepare_add_request(
         self,
@@ -241,6 +281,8 @@ class CollectionCommon(Generic[ClientT]):
             add_embeddings = self._embed_record_set(record_set=add_records)
         else:
             add_embeddings = add_records["embeddings"]
+
+        self._validate_no_zero_embeddings_for_cosine(add_embeddings)
 
         add_metadatas = self._apply_sparse_embeddings_to_metadatas(
             add_records["metadatas"], add_records["documents"]
@@ -339,6 +381,8 @@ class CollectionCommon(Generic[ClientT]):
         else:
             request_embeddings = query_records["embeddings"]
 
+        self._validate_no_zero_embeddings_for_cosine(request_embeddings)
+
         request_where = filters["where"]
         request_where_document = filters["where_document"]
 
@@ -400,6 +444,8 @@ class CollectionCommon(Generic[ClientT]):
         else:
             update_embeddings = update_records["embeddings"]
 
+        self._validate_no_zero_embeddings_for_cosine(update_embeddings)
+
         update_metadatas = self._apply_sparse_embeddings_to_metadatas(
             update_records["metadatas"], update_records["documents"]
         )
@@ -448,6 +494,8 @@ class CollectionCommon(Generic[ClientT]):
             upsert_embeddings = self._embed_record_set(record_set=upsert_records)
         else:
             upsert_embeddings = upsert_records["embeddings"]
+
+        self._validate_no_zero_embeddings_for_cosine(upsert_embeddings)
 
         upsert_metadatas = self._apply_sparse_embeddings_to_metadatas(
             upsert_records["metadatas"], upsert_records["documents"]

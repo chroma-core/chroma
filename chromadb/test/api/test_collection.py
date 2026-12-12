@@ -74,3 +74,36 @@ def test_multithreaded_get_or_create(client: ClientAPI) -> None:
                 future.result()
             except Exception as e:
                 assert False, f"Thread raised an exception: {e}"
+
+
+def test_cosine_collection_rejects_zero_vectors(client: ClientAPI) -> None:
+    import pytest
+
+    client.reset()
+    collection = client.create_collection(
+        name="cosine_zero", metadata={"hnsw:space": "cosine"}
+    )
+    collection.add(ids=["same", "opp"], embeddings=[[1.0, 0.0], [-1.0, 0.0]])
+
+    # A zero-vector document has no defined cosine distance and must not
+    # be stored to later match everything at distance 1.0.
+    with pytest.raises(ValueError, match="zero vector"):
+        collection.add(ids=["zero_doc"], embeddings=[[0.0, 0.0]])
+    with pytest.raises(ValueError, match="zero vector"):
+        collection.upsert(ids=["zero_doc"], embeddings=[[0.0, 0.0]])
+    with pytest.raises(ValueError, match="zero vector"):
+        collection.update(ids=["same"], embeddings=[[0.0, 0.0]])
+
+    # Same for a zero-vector query; a tiny non-zero query still works.
+    with pytest.raises(ValueError, match="zero vector"):
+        collection.query(query_embeddings=[[0.0, 0.0]], n_results=2)
+    result = collection.query(query_embeddings=[[1e-9, 0.0]], n_results=2)
+    assert result["ids"][0][0] == "same"
+
+
+def test_l2_collection_accepts_zero_vectors(client: ClientAPI) -> None:
+    client.reset()
+    collection = client.create_collection(name="l2_zero")
+    collection.add(ids=["zero_doc"], embeddings=[[0.0, 0.0]])
+    result = collection.query(query_embeddings=[[0.0, 0.0]], n_results=1)
+    assert result["ids"][0] == ["zero_doc"]
