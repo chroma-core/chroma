@@ -17,7 +17,7 @@ export class HuggingfaceServerEmbeddingFunction implements EmbeddingFunction {
   public readonly name = NAME;
   private readonly apiKeyEnvVar: string | undefined;
   private readonly url: string;
-  private readonly headers: Record<string, any> | undefined;
+  private readonly headers: Record<string, string>;
 
   constructor(args: { apiKey?: string; apiKeyEnvVar?: string; url: string }) {
     if (args.apiKeyEnvVar && !process.env[args.apiKeyEnvVar]) {
@@ -30,10 +30,10 @@ export class HuggingfaceServerEmbeddingFunction implements EmbeddingFunction {
     const apiKey =
       args.apiKey || (this.apiKeyEnvVar && process.env[this.apiKeyEnvVar]);
 
-    this.headers = {
-      "Content-Type": "application/json",
-      Authorization: apiKey ? `Bearer ${apiKey}` : undefined,
-    };
+    this.headers = { "Content-Type": "application/json" };
+    if (apiKey) {
+      this.headers.Authorization = `Bearer ${apiKey}`;
+    }
   }
 
   public async generate(texts: string[]): Promise<number[][]> {
