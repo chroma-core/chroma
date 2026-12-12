@@ -17,7 +17,16 @@ from chromadb.utils.embedding_functions.huggingface_sparse_embedding_function im
 from chromadb.utils.embedding_functions.sentence_transformer_embedding_function import (
     SentenceTransformerEmbeddingFunction,
 )
-from chromadb.api.types import Documents, Embeddings
+from chromadb.api.collection_configuration import (
+    update_collection_configuration_to_json,
+)
+from chromadb.api.types import (
+    Documents,
+    Embeddings,
+    Schema,
+    SparseVectorIndexConfig,
+    VectorIndexConfig,
+)
 from pytest import MonkeyPatch
 
 # Skip these embedding functions in tests
@@ -434,6 +443,7 @@ class TestEmbeddingFunctionSchemas:
             "roboflow": "CHROMA_ROBOFLOW_API_KEY",
             "amazon_bedrock": "AWS_ACCESS_KEY_ID",  # AWS uses different env vars
             "chroma-cloud-qwen": "CHROMA_API_KEY",
+            "perplexity": "PERPLEXITY_API_KEY",
             # Sparse embedding functions
             "chroma-cloud-splade": "CHROMA_API_KEY",
         }
@@ -466,6 +476,12 @@ class TestEmbeddingFunctionSchemas:
         mock_boto3 = MagicMock()
         mock_jina = MagicMock()
         mock_mistralai = MagicMock()
+        mock_perplexity = MagicMock()
+        mock_fastembed = MagicMock()
+        mock_fastembed_sparse = MagicMock()
+        mock_fastembed_sparse_bm25 = MagicMock()
+        mock_fastembed_sparse.bm25 = mock_fastembed_sparse_bm25
+        mock_fastembed.sparse = mock_fastembed_sparse
 
         # Mock boto3.Session for amazon_bedrock
         mock_boto3_session = MagicMock()
@@ -514,6 +530,10 @@ class TestEmbeddingFunctionSchemas:
             "boto3": mock_boto3,
             "jina": mock_jina,
             "mistralai": mock_mistralai,
+            "perplexity": mock_perplexity,
+            "fastembed": mock_fastembed,
+            "fastembed.sparse": mock_fastembed_sparse,
+            "fastembed.sparse.bm25": mock_fastembed_sparse_bm25,
         }
 
         for module_name, mock_module in modules_to_mock.items():
@@ -556,6 +576,9 @@ class TestEmbeddingFunctionSchemas:
                 model=ChromaCloudQwenEmbeddingModel.QWEN3_EMBEDDING_0p6B,
                 task="nl_to_code",
             )
+        elif ef_name == "huggingface_sparse":
+            mock_common_deps.setattr(HuggingFaceSparseEmbeddingFunction, "models", {})
+            return ef_class(model_name="test-model", device="cpu")
         else:
             # Try with no args first
             try:
@@ -604,11 +627,8 @@ class TestEmbeddingFunctionSchemas:
         # Get the actual config from the embedding function (this uses the real get_config method)
         config = ef_instance.get_config()
 
-        # Filter out None values - optional fields with None shouldn't be included in validation
-        # This matches common JSON schema practice where optional fields are omitted rather than null
-        config = {k: v for k, v in config.items() if v is not None}
-
-        # Validate the actual config using the embedding function's validate_config method
+        # Validate the raw config directly, matching Schema._serialize_config
+        # and update_collection_configuration_to_json (which do not strip None values).
         ef_class.validate_config(config)
 
     def test_validate_config_sparse_embedding_functions(
@@ -617,6 +637,14 @@ class TestEmbeddingFunctionSchemas:
         mock_common_deps: MonkeyPatch,
     ) -> None:
         """Test validate_config for sparse embedding functions with actual configs"""
+        expected_builtin_sparse_efs = {
+            "bm25",
+            "chroma-cloud-splade",
+            "chroma_bm25",
+            "fastembed_sparse",
+            "huggingface_sparse",
+        }
+        validated_names: List[str] = []
         for ef_name, ef_class in sparse_known_embedding_functions.items():
             # Skip if the embedding function doesn't have a validate_config method
             if not hasattr(ef_class, "validate_config"):
@@ -637,6 +665,8 @@ class TestEmbeddingFunctionSchemas:
                     ef_name, ef_class, mock_common_deps
                 )
             except Exception:
+                if ef_name in expected_builtin_sparse_efs:
+                    raise
                 continue  # Skip if we can't create instance
 
             # Mock only __call__ to avoid needing to actually generate embeddings
@@ -646,9 +676,103 @@ class TestEmbeddingFunctionSchemas:
             # Get the actual config from the embedding function (this uses the real get_config method)
             config = ef_instance.get_config()
 
-            # Filter out None values - optional fields with None shouldn't be included in validation
-            # This matches common JSON schema practice where optional fields are omitted rather than null
-            config = {k: v for k, v in config.items() if v is not None}
-
-            # Validate the actual config using the embedding function's validate_config method
+            # Validate the raw config directly, matching Schema._serialize_config.
             ef_class.validate_config(config)
+            validated_names.append(ef_name)
+
+        assert expected_builtin_sparse_efs.issubset(validated_names)
+
+    @pytest.mark.parametrize(
+        "ef_name", ["bm25", "fastembed_sparse", "huggingface_sparse"]
+    )
+    def test_sparse_ef_default_query_config_serializes_in_schema(
+        self,
+        ef_name: str,
+        mock_common_deps: MonkeyPatch,
+    ) -> None:
+        """Sparse EFs with default query_config=None must validate and serialize in Schema."""
+        ef_class = sparse_known_embedding_functions[ef_name]
+        ef_instance = self._create_ef_instance(ef_name, ef_class, mock_common_deps)
+
+        config = ef_instance.get_config()
+        assert config["query_config"] is None
+
+        schema = Schema().create_index(
+            SparseVectorIndexConfig(
+                embedding_function=ef_instance,
+                source_key="#document",
+            ),
+            key="sparse_embedding",
+        )
+        serialized = schema.serialize_to_json()
+        ef_json = serialized["keys"]["sparse_embedding"]["sparse_vector"][
+            "sparse_vector_index"
+        ]["config"]["embedding_function"]
+        assert ef_json["type"] == "known"
+        assert ef_json["name"] == ef_name
+        assert ef_json["config"]["query_config"] is None
+
+        # Round-trip deserialization must recover the sparse embedding function
+        restored = Schema.deserialize_from_json(serialized)
+        restored_ef = restored.keys["sparse_embedding"].sparse_vector.sparse_vector_index.config.embedding_function  # type: ignore[union-attr]
+        assert isinstance(restored_ef, ef_class)
+        assert restored_ef.get_config()["query_config"] is None
+
+        # Valid non-null query_config must pass; invalid ones must still fail
+        ef_class.validate_config(dict(config, query_config={"task": "query"}))
+        with pytest.raises(ValidationError):
+            ef_class.validate_config(dict(config, query_config={"task": "invalid"}))
+        with pytest.raises(ValidationError):
+            ef_class.validate_config(
+                dict(config, query_config={"task": "query", "extra": 1})
+            )
+
+    def test_perplexity_default_dimensions_serializes_in_schema(
+        self,
+        mock_common_deps: MonkeyPatch,
+    ) -> None:
+        """PerplexityEmbeddingFunction with default dimensions=None must not demote to legacy in Schema."""
+        ef_class = known_embedding_functions["perplexity"]
+        ef_instance = self._create_ef_instance("perplexity", ef_class, mock_common_deps)
+
+        config = ef_instance.get_config()
+        assert config["dimensions"] is None
+
+        # Schema serialization must preserve known EF and default cosine space
+        schema = Schema().create_index(
+            VectorIndexConfig(embedding_function=ef_instance)
+        )
+        serialized = schema.serialize_to_json()
+        vector_index = serialized["keys"]["#embedding"]["float_list"]["vector_index"]
+        assert vector_index["config"]["embedding_function"]["type"] == "known"
+        assert vector_index["config"]["embedding_function"]["name"] == "perplexity"
+        assert (
+            vector_index["config"]["embedding_function"]["config"]["dimensions"] is None
+        )
+        assert vector_index["config"]["space"] == "cosine"
+
+        # Round-trip deserialization must recover PerplexityEmbeddingFunction
+        restored = Schema.deserialize_from_json(serialized)
+        restored_ef = restored.keys["#embedding"].float_list.vector_index.config.embedding_function  # type: ignore[union-attr]
+        assert isinstance(restored_ef, ef_class)
+        assert restored_ef.get_config()["dimensions"] is None
+
+        # Valid non-null dimensions must pass; invalid non-null values must still fail
+        ef_class.validate_config(dict(config, dimensions=256))
+        with pytest.raises(ValidationError):
+            ef_class.validate_config(dict(config, dimensions="not-a-number"))
+
+    def test_perplexity_default_dimensions_update_collection_configuration(
+        self,
+        mock_common_deps: MonkeyPatch,
+    ) -> None:
+        """update_collection_configuration_to_json must accept default PerplexityEmbeddingFunction."""
+        ef_class = known_embedding_functions["perplexity"]
+        ef_instance = self._create_ef_instance("perplexity", ef_class, mock_common_deps)
+
+        update_json = update_collection_configuration_to_json(
+            {"embedding_function": ef_instance}
+        )
+        assert update_json["embedding_function"]["type"] == "known"
+        assert update_json["embedding_function"]["name"] == "perplexity"
+        assert update_json["embedding_function"]["config"]["dimensions"] is None
