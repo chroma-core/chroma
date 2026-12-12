@@ -45,8 +45,12 @@ describe("HuggingfaceServerEmbeddingFunction", () => {
     expect(embedder.getConfig()).toEqual(config);
   });
 
-  const generateEmbeddingsTest = "should generate embeddings";
-  it(generateEmbeddingsTest, async () => {
+  const generateEmbeddingsTest =
+    "should generate embeddings with Authorization $authorization";
+  it.each([
+    { apiKey: undefined, authorization: null },
+    { apiKey: "test-key", authorization: "Bearer test-key" },
+  ])(generateEmbeddingsTest, async ({ apiKey, authorization }) => {
     // Mock the fetch response
     const mockEmbeddings = [
       Array(384).fill(0).map((_, i) => i / 1000),
@@ -60,6 +64,7 @@ describe("HuggingfaceServerEmbeddingFunction", () => {
 
     const embedder = new HuggingfaceServerEmbeddingFunction({
       url: "http://127.0.0.1:8080/embed",
+      apiKey,
     });
     const texts = ["Hello world", "Test text"];
     const embeddings = await embedder.generate(texts);
@@ -71,6 +76,9 @@ describe("HuggingfaceServerEmbeddingFunction", () => {
     });
 
     expect(embeddings[0]).not.toEqual(embeddings[1]);
+
+    const headers = new Headers(mockFetch.mock.calls[0][1]?.headers);
+    expect(headers.get("Authorization")).toBe(authorization);
 
     // Verify the fetch was called correctly
     expect(mockFetch).toHaveBeenCalledWith(
