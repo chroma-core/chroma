@@ -552,7 +552,14 @@ impl IntoSqliteExpr for Where {
                             comparison: MetadataComparison::Set(
                                 op.clone(),
                                 MetadataSetValue::Float(
-                                    is.iter().cloned().map(|i| i as f64).collect(),
+                                    is.iter()
+                                        .cloned()
+                                        // Only ints exactly representable as f64 can
+                                        // equal a stored float; rounding a larger int
+                                        // would match a different float value.
+                                        .filter(|i| (*i as f64) as i64 == *i)
+                                        .map(|i| i as f64)
+                                        .collect(),
                                 ),
                             ),
                         };
@@ -567,7 +574,18 @@ impl IntoSqliteExpr for Where {
                             comparison: MetadataComparison::Set(
                                 op.clone(),
                                 MetadataSetValue::Int(
-                                    fs.iter().cloned().map(|f| f as i64).collect(),
+                                    fs.iter()
+                                        .cloned()
+                                        // Only integral floats can equal a stored int.
+                                        // Truncating e.g. 1.4 to 1 would wrongly match
+                                        // integer metadata with value 1.
+                                        .filter(|f| {
+                                            f.fract() == 0.0
+                                                && *f >= i64::MIN as f64
+                                                && *f < 9_223_372_036_854_775_808.0
+                                        })
+                                        .map(|f| f as i64)
+                                        .collect(),
                                 ),
                             ),
                         };
@@ -609,10 +627,12 @@ fn create_union_subquery_for_int_float_ops(
         .and_where(key_cond)
         .to_owned();
 
-    // if val is int or float, create two variables, i and f and based on which one convert it to the other type
+    // Bind the operand against both columns without truncating it: SQLite compares
+    // INTEGER and REAL values numerically, so `int_value >= 1.4` correctly excludes
+    // the integer 1, whereas converting 1.4 to the integer 1 would include it.
     let (i, f) = match val {
-        MetadataValue::Int(i) => (i, i as f64),
-        MetadataValue::Float(f) => (f as i64, f),
+        MetadataValue::Int(i) => (Expr::val(i), Expr::val(i as f64)),
+        MetadataValue::Float(f) => (Expr::val(f), Expr::val(f)),
         // if val is not int or float, return the subquery as is, no union necessary
         _ => return subq1,
     };
@@ -1163,8 +1183,8 @@ mod tests {
         plan::{Count, Get, ReadLevel},
         strategies::{any_collection_data_and_where_filter, TestCollectionData},
         Chunk, CollectionAndSegments, ContainsOperator, DocumentOperator, LogRecord,
-        MetadataComparison, MetadataExpression, MetadataValue, Operation, OperationRecord,
-        PrimitiveOperator, UpdateMetadataValue, Where,
+        MetadataComparison, MetadataExpression, MetadataSetValue, MetadataValue, Operation,
+        OperationRecord, PrimitiveOperator, SetOperator, UpdateMetadataValue, Where,
     };
     use proptest::prelude::*;
     use std::collections::HashMap;
@@ -1411,6 +1431,140 @@ mod tests {
         assert_eq!(ref_get2.result.records.len(), 2);
         assert_eq!(ref_get2.result.records[0].id, "id1");
         assert_eq!(ref_get2.result.records[1].id, "id2");
+    }
+
+    #[tokio::test]
+    async fn test_float_filter_does_not_truncate_against_int_metadata() {
+        // Regression test: a float operand such as 1.4 was truncated to 1 before
+        // comparing against integer metadata, so `$eq: 1.4` also matched `n = 1`.
+        let sqlite_seg_writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let records = [
+            ("i0", UpdateMetadataValue::Int(0)),
+            ("i1", UpdateMetadataValue::Int(1)),
+            ("i2", UpdateMetadataValue::Int(2)),
+            ("f14", UpdateMetadataValue::Float(1.4)),
+        ];
+        let logs: Vec<LogRecord> = records
+            .into_iter()
+            .enumerate()
+            .map(|(offset, (id, value))| LogRecord {
+                log_offset: offset as i64,
+                record: OperationRecord {
+                    id: id.to_string(),
+                    metadata: Some(HashMap::from([("n".to_string(), value)])),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            })
+            .collect();
+        let collection_and_segments = CollectionAndSegments::test(3);
+        let metadata_seg_id = collection_and_segments.metadata_segment.id;
+        let mut tx = sqlite_seg_writer
+            .begin()
+            .await
+            .expect("Should be able to start transaction");
+        sqlite_seg_writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                metadata_seg_id,
+                collection_and_segments.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("Should be able to apply logs");
+        tx.commit().await.expect("Should be able to commit log");
+        let sqlite_seg_reader = SqliteMetadataReader {
+            db: sqlite_seg_writer.db,
+        };
+
+        let cases: Vec<(MetadataComparison, Vec<&str>)> = vec![
+            (
+                MetadataComparison::Primitive(
+                    PrimitiveOperator::Equal,
+                    MetadataValue::Float(1.4),
+                ),
+                vec!["f14"],
+            ),
+            (
+                MetadataComparison::Primitive(
+                    PrimitiveOperator::GreaterThanOrEqual,
+                    MetadataValue::Float(1.4),
+                ),
+                vec!["f14", "i2"],
+            ),
+            (
+                MetadataComparison::Primitive(
+                    PrimitiveOperator::GreaterThan,
+                    MetadataValue::Float(1.4),
+                ),
+                vec!["i2"],
+            ),
+            (
+                MetadataComparison::Primitive(
+                    PrimitiveOperator::LessThanOrEqual,
+                    MetadataValue::Float(1.4),
+                ),
+                vec!["f14", "i0", "i1"],
+            ),
+            (
+                MetadataComparison::Primitive(
+                    PrimitiveOperator::Equal,
+                    MetadataValue::Float(2.0),
+                ),
+                vec!["i2"],
+            ),
+            (
+                MetadataComparison::Set(SetOperator::In, MetadataSetValue::Float(vec![1.4])),
+                vec!["f14"],
+            ),
+            (
+                MetadataComparison::Set(SetOperator::In, MetadataSetValue::Float(vec![2.0])),
+                vec!["i2"],
+            ),
+        ];
+        for (comparison, mut expected) in cases {
+            let plan = Get {
+                scan: Scan {
+                    collection_and_segments: collection_and_segments.clone(),
+                    shard_index: 0,
+                    num_shards: 1,
+                    log_upper_bound_offset: 0,
+                },
+                filter: Filter {
+                    query_ids: None,
+                    where_clause: Some(Where::Metadata(MetadataExpression {
+                        key: "n".to_string(),
+                        comparison: comparison.clone(),
+                    })),
+                },
+                limit: Limit {
+                    offset: 0,
+                    limit: None,
+                },
+                proj: Projection {
+                    document: false,
+                    embedding: false,
+                    metadata: true,
+                },
+            };
+            let result = sqlite_seg_reader
+                .get(plan)
+                .await
+                .expect("Get should not fail");
+            let mut ids: Vec<&str> = result
+                .result
+                .records
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect();
+            ids.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(ids, expected, "comparison: {comparison:?}");
+        }
     }
 
     #[tokio::test]
