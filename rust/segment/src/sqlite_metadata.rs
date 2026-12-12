@@ -547,13 +547,23 @@ impl IntoSqliteExpr for Where {
                 // Local chroma is mixing the usage of int and float
                 match &expr.comparison {
                     MetadataComparison::Set(op, MetadataSetValue::Int(is)) => {
+                        // Only exactly representable integers can match a REAL.
+                        // Check in i128 because 2^63 as i64 saturates to i64::MAX.
+                        let floats: Vec<_> = is
+                            .iter()
+                            .filter_map(|&i| {
+                                let f = i as f64;
+                                (f as i128 == i128::from(i)).then_some(f)
+                            })
+                            .collect();
+                        if floats.is_empty() {
+                            return expr.eval();
+                        }
                         let alt = MetadataExpression {
                             key: expr.key.clone(),
                             comparison: MetadataComparison::Set(
                                 op.clone(),
-                                MetadataSetValue::Float(
-                                    is.iter().cloned().map(|i| i as f64).collect(),
-                                ),
+                                MetadataSetValue::Float(floats),
                             ),
                         };
                         match op {
@@ -562,18 +572,27 @@ impl IntoSqliteExpr for Where {
                         }
                     }
                     MetadataComparison::Set(op, MetadataSetValue::Float(fs)) => {
-                        let alt = MetadataExpression {
-                            key: expr.key.clone(),
-                            comparison: MetadataComparison::Set(
-                                op.clone(),
-                                MetadataSetValue::Int(
-                                    fs.iter().cloned().map(|f| f as i64).collect(),
+                        // Reject fractions and out-of-range floats instead of
+                        // truncating or saturating them to an unrelated integer.
+                        let int_alts: Vec<i64> = fs
+                            .iter()
+                            .filter(|f| f.fract() == 0.0)
+                            .filter_map(|&f| i64::try_from(f as i128).ok())
+                            .collect();
+                        if int_alts.is_empty() {
+                            expr.eval()
+                        } else {
+                            let alt = MetadataExpression {
+                                key: expr.key.clone(),
+                                comparison: MetadataComparison::Set(
+                                    op.clone(),
+                                    MetadataSetValue::Int(int_alts),
                                 ),
-                            ),
-                        };
-                        match op {
-                            SetOperator::In => expr.eval().or(alt.eval()),
-                            SetOperator::NotIn => expr.eval().and(alt.eval()),
+                            };
+                            match op {
+                                SetOperator::In => expr.eval().or(alt.eval()),
+                                SetOperator::NotIn => expr.eval().and(alt.eval()),
+                            }
                         }
                     }
                     // since the metadata expr eval handles the union in case of int and float, we can just pass through
@@ -584,11 +603,8 @@ impl IntoSqliteExpr for Where {
     }
 }
 
-// this function creates a union subquery for int and float queries
-// this utilizes index on int and float columns separately and combines results after
-// for better performance
-
-// then on Where::eval(), directly eval the subquery instead of using the OR logic
+// Query the two indexes separately. SQLite compares INTEGER and REAL directly,
+// so keep the original parameter type even when querying the other column.
 fn create_union_subquery_for_int_float_ops(
     key: String,
     op: PrimitiveOperator,
@@ -609,43 +625,26 @@ fn create_union_subquery_for_int_float_ops(
         .and_where(key_cond)
         .to_owned();
 
-    // if val is int or float, create two variables, i and f and based on which one convert it to the other type
-    let (i, f) = match val {
-        MetadataValue::Int(i) => (i, i as f64),
-        MetadataValue::Float(f) => (f as i64, f),
-        // if val is not int or float, return the subquery as is, no union necessary
+    let bound = match val {
+        MetadataValue::Int(i) => Expr::val(i),
+        MetadataValue::Float(f) => Expr::val(f),
         _ => return subq1,
     };
 
-    let int_col = Expr::col((EmbeddingMetadata::Table, EmbeddingMetadata::IntValue));
-    let float_col = Expr::col((EmbeddingMetadata::Table, EmbeddingMetadata::FloatValue));
-
-    match op {
-        PrimitiveOperator::Equal => {
-            subq1.and_where(int_col.eq(i));
-            subq2.and_where(float_col.eq(f));
+    let compare = |col| {
+        let col = Expr::col((EmbeddingMetadata::Table, col));
+        let bound = bound.clone();
+        match op {
+            // NotEqual negates the union at the call site.
+            PrimitiveOperator::Equal | PrimitiveOperator::NotEqual => col.eq(bound),
+            PrimitiveOperator::GreaterThan => col.gt(bound),
+            PrimitiveOperator::GreaterThanOrEqual => col.gte(bound),
+            PrimitiveOperator::LessThan => col.lt(bound),
+            PrimitiveOperator::LessThanOrEqual => col.lte(bound),
         }
-        PrimitiveOperator::NotEqual => {
-            subq1.and_where(int_col.eq(i));
-            subq2.and_where(float_col.eq(f));
-        }
-        PrimitiveOperator::GreaterThan => {
-            subq1.and_where(int_col.gt(i));
-            subq2.and_where(float_col.gt(f));
-        }
-        PrimitiveOperator::GreaterThanOrEqual => {
-            subq1.and_where(int_col.gte(i));
-            subq2.and_where(float_col.gte(f));
-        }
-        PrimitiveOperator::LessThan => {
-            subq1.and_where(int_col.lt(i));
-            subq2.and_where(float_col.lt(f));
-        }
-        PrimitiveOperator::LessThanOrEqual => {
-            subq1.and_where(int_col.lte(i));
-            subq2.and_where(float_col.lte(f));
-        }
-    }
+    };
+    subq1.and_where(compare(EmbeddingMetadata::IntValue));
+    subq2.and_where(compare(EmbeddingMetadata::FloatValue));
 
     subq1.union(sea_query::UnionType::Distinct, subq2);
 
@@ -3186,5 +3185,245 @@ mod tests {
         let plan = make_get_plan(&cas, Some(contains_arr));
         let result = reader.get(plan).await.expect("get");
         assert_eq!(result.result.records.len(), 0);
+    }
+
+    async fn setup_numeric_filters(
+        records: &[(&str, UpdateMetadataValue)],
+    ) -> (
+        SqliteMetadataReader,
+        CollectionAndSegments,
+        TestReferenceSegment,
+    ) {
+        let logs = records
+            .iter()
+            .enumerate()
+            .map(|(offset, (id, value))| {
+                let mut meta = HashMap::new();
+                meta.insert("n".to_string(), value.clone());
+                LogRecord {
+                    log_offset: offset as i64,
+                    record: OperationRecord {
+                        id: id.to_string(),
+                        metadata: Some(meta),
+                        document: None,
+                        operation: Operation::Add,
+                        embedding: None,
+                        encoding: None,
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        let (reader, cas) = setup_with_logs(logs.clone()).await;
+        let mut reference = TestReferenceSegment::default();
+        reference.apply_logs(logs, cas.metadata_segment.id);
+        (reader, cas, reference)
+    }
+
+    /// Regression test: mixed int/float filtering must not truncate the float
+    /// bound toward the int column (a stored int 2 used to satisfy `$eq 2.5`,
+    /// `$gte 2.5`, and be wrongly excluded by `$lt 2.5` / `$ne 2.5`).
+    #[tokio::test]
+    async fn test_metadata_int_float_bound_not_truncated() {
+        let records = [
+            ("int2", UpdateMetadataValue::Int(2)),
+            ("float2_5", UpdateMetadataValue::Float(2.5)),
+            ("int3", UpdateMetadataValue::Int(3)),
+            ("int_neg2", UpdateMetadataValue::Int(-2)),
+        ];
+        let (reader, cas, reference) = setup_numeric_filters(&records).await;
+
+        let matched_ids = |reader: &SqliteMetadataReader,
+                           cas: &CollectionAndSegments,
+                           comparison: MetadataComparison| {
+            let plan = make_get_plan(
+                cas,
+                Some(Where::Metadata(MetadataExpression {
+                    key: "n".to_string(),
+                    comparison,
+                })),
+            );
+            let expected = reference.get(plan.clone()).expect("reference get");
+            let reader = reader.clone();
+            async move {
+                let result = reader.get(plan).await.expect("get");
+                assert_eq!(result, expected);
+                let mut ids = result
+                    .result
+                    .records
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect::<Vec<_>>();
+                ids.sort();
+                ids
+            }
+        };
+
+        // Primitive operators against a non-integral float bound
+        let cases: Vec<(PrimitiveOperator, f64, Vec<&str>)> = vec![
+            (PrimitiveOperator::Equal, 2.5, vec!["float2_5"]),
+            (
+                PrimitiveOperator::NotEqual,
+                2.5,
+                vec!["int2", "int3", "int_neg2"],
+            ),
+            (PrimitiveOperator::GreaterThan, 2.5, vec!["int3"]),
+            (
+                PrimitiveOperator::GreaterThanOrEqual,
+                2.5,
+                vec!["float2_5", "int3"],
+            ),
+            (PrimitiveOperator::LessThan, 2.5, vec!["int2", "int_neg2"]),
+            (
+                PrimitiveOperator::LessThanOrEqual,
+                2.5,
+                vec!["float2_5", "int2", "int_neg2"],
+            ),
+            // Negative bounds: truncation ("as i64") disagrees with floor
+            (
+                PrimitiveOperator::GreaterThan,
+                -2.5,
+                vec!["float2_5", "int2", "int3", "int_neg2"],
+            ),
+            (PrimitiveOperator::LessThanOrEqual, -2.5, vec![]),
+            // Integral float bounds keep matching ints exactly
+            (PrimitiveOperator::Equal, 2.0, vec!["int2"]),
+            (
+                PrimitiveOperator::GreaterThanOrEqual,
+                2.0,
+                vec!["float2_5", "int2", "int3"],
+            ),
+        ];
+        for (op, bound, expected) in cases {
+            let ids = matched_ids(
+                &reader,
+                &cas,
+                MetadataComparison::Primitive(op.clone(), MetadataValue::Float(bound)),
+            )
+            .await;
+            assert_eq!(ids, expected, "operator {op:?} with bound {bound}");
+        }
+
+        // Set operators: a non-integral float can never contain an int
+        let in_2_5 = matched_ids(
+            &reader,
+            &cas,
+            MetadataComparison::Set(
+                chroma_types::SetOperator::In,
+                chroma_types::MetadataSetValue::Float(vec![2.5]),
+            ),
+        )
+        .await;
+        assert_eq!(in_2_5, vec!["float2_5"], "$in [2.5] must not match int 2");
+
+        let in_2_0 = matched_ids(
+            &reader,
+            &cas,
+            MetadataComparison::Set(
+                chroma_types::SetOperator::In,
+                chroma_types::MetadataSetValue::Float(vec![2.0]),
+            ),
+        )
+        .await;
+        assert_eq!(in_2_0, vec!["int2"], "$in [2.0] matches the stored int 2");
+
+        let nin_2_5 = matched_ids(
+            &reader,
+            &cas,
+            MetadataComparison::Set(
+                chroma_types::SetOperator::NotIn,
+                chroma_types::MetadataSetValue::Float(vec![2.5]),
+            ),
+        )
+        .await;
+        assert_eq!(
+            nin_2_5,
+            vec!["int2", "int3", "int_neg2"],
+            "$nin [2.5] must keep all ints"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_metadata_int_float_precision() {
+        use chroma_types::{
+            MetadataComparison::{Primitive, Set},
+            MetadataSetValue as SetValue,
+            MetadataValue::{Float, Int},
+            PrimitiveOperator::{
+                Equal, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual, NotEqual,
+            },
+            SetOperator::{In, NotIn},
+        };
+
+        const N: i64 = 9_007_199_254_740_992; // 2^53
+        const ABOVE: f64 = 9_223_372_036_854_775_808.0; // 2^63
+        const BELOW: f64 = -9_223_372_036_854_777_856.0; // next float below -2^63
+        let records = [
+            ("min", UpdateMetadataValue::Int(i64::MIN)),
+            ("even", UpdateMetadataValue::Int(N)),
+            ("real", UpdateMetadataValue::Float(N as f64)),
+            ("odd", UpdateMetadataValue::Int(N + 1)),
+            ("max", UpdateMetadataValue::Int(i64::MAX)),
+            ("above", UpdateMetadataValue::Float(ABOVE)),
+        ];
+        let (reader, cas, reference) = setup_numeric_filters(&records).await;
+        let cases = [
+            (Primitive(Equal, Int(N + 1)), vec!["odd"]),
+            (
+                Primitive(NotEqual, Int(N + 1)),
+                vec!["min", "even", "real", "max", "above"],
+            ),
+            (Primitive(LessThan, Int(N + 1)), vec!["min", "even", "real"]),
+            (
+                Primitive(GreaterThan, Float(N as f64)),
+                vec!["odd", "max", "above"],
+            ),
+            (Primitive(Equal, Int(i64::MAX)), vec!["max"]),
+            (Primitive(Equal, Float(ABOVE)), vec!["above"]),
+            (Primitive(GreaterThanOrEqual, Float(ABOVE)), vec!["above"]),
+            (
+                Primitive(LessThan, Float(ABOVE)),
+                vec!["min", "even", "real", "odd", "max"],
+            ),
+            (Primitive(Equal, Float(-ABOVE)), vec!["min"]),
+            (Primitive(Equal, Float(BELOW)), vec![]),
+            (Primitive(LessThanOrEqual, Float(BELOW)), vec![]),
+            (
+                Primitive(GreaterThan, Float(BELOW)),
+                vec!["min", "even", "real", "odd", "max", "above"],
+            ),
+            (Set(In, SetValue::Int(vec![N + 1])), vec!["odd"]),
+            (Set(In, SetValue::Int(vec![N])), vec!["even", "real"]),
+            (
+                Set(NotIn, SetValue::Int(vec![N + 1, i64::MAX])),
+                vec!["min", "even", "real", "above"],
+            ),
+            (
+                Set(In, SetValue::Float(vec![BELOW, ABOVE, 2.5])),
+                vec!["above"],
+            ),
+            (
+                Set(NotIn, SetValue::Float(vec![BELOW, ABOVE, N as f64])),
+                vec!["min", "odd", "max"],
+            ),
+        ];
+        for (comparison, expected) in cases {
+            let plan = make_get_plan(
+                &cas,
+                Some(Where::Metadata(MetadataExpression {
+                    key: "n".to_string(),
+                    comparison: comparison.clone(),
+                })),
+            );
+            let result = reader.get(plan.clone()).await.expect("get");
+            let ids: Vec<_> = result
+                .result
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect();
+            assert_eq!(ids, expected, "{comparison:?}");
+            let expected_result = reference.get(plan).expect("reference get");
+            assert_eq!(result, expected_result, "{comparison:?}");
+        }
     }
 }

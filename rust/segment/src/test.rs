@@ -29,6 +29,7 @@ use chroma_types::{
 use regex::Regex;
 use std::collections::BinaryHeap;
 use std::{
+    cmp::Ordering,
     collections::{hash_map::Entry, HashMap, HashSet},
     ops::{BitAnd, BitOr},
     sync::atomic::AtomicU32,
@@ -565,57 +566,41 @@ impl CheckRecord for DocumentExpression {
     }
 }
 
+// Compare the integer parts in a wider type so even a saturating float cast
+// stays outside the i64 range. Only a tie needs the signed fractional part.
+fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
+    if f.is_nan() {
+        return None;
+    }
+    match i128::from(i).cmp(&(f as i128)) {
+        Ordering::Equal => 0.0_f64.partial_cmp(&f.fract()),
+        order => Some(order),
+    }
+}
+
 impl CheckRecord for MetadataExpression {
     fn eval(&self, record: &ProjectionRecord) -> bool {
-        // TODO: Allow mixed usage of int and float?
         let stored = record.metadata.as_ref().and_then(|m| m.get(&self.key));
         match &self.comparison {
             MetadataComparison::Primitive(primitive_operator, metadata_value) => {
-                // Convert int to float to make comparisons easier
-                let metadata_value = match metadata_value {
-                    MetadataValue::Int(i) => {
-                        if matches!(stored, Some(MetadataValue::Float(_))) {
-                            MetadataValue::Float(*i as f64)
-                        } else {
-                            metadata_value.clone()
-                        }
-                    }
-                    MetadataValue::Float(f) => {
-                        if matches!(stored, Some(MetadataValue::Int(_))) {
-                            MetadataValue::Int(*f as i64)
-                        } else {
-                            metadata_value.clone()
-                        }
-                    }
-                    v => v.clone(),
-                };
+                use MetadataValue::{Bool, Float, Int, Str};
 
-                let match_type = matches!(
-                    (&stored, &metadata_value),
-                    (Some(MetadataValue::Bool(_)), MetadataValue::Bool(_))
-                        | (Some(MetadataValue::Int(_)), MetadataValue::Int(_))
-                        | (Some(MetadataValue::Float(_)), MetadataValue::Float(_))
-                        | (Some(MetadataValue::Str(_)), MetadataValue::Str(_))
-                );
+                let order = match (stored, metadata_value) {
+                    (Some(Int(i)), Float(f)) => cmp_int_float(*i, *f),
+                    (Some(Float(f)), Int(i)) => cmp_int_float(*i, *f).map(Ordering::reverse),
+                    (Some(Int(a)), Int(b)) => a.partial_cmp(b),
+                    (Some(Float(a)), Float(b)) => a.partial_cmp(b),
+                    (Some(Bool(a)), Bool(b)) => a.partial_cmp(b),
+                    (Some(Str(a)), Str(b)) => a.partial_cmp(b),
+                    _ => None,
+                };
                 match primitive_operator {
-                    PrimitiveOperator::Equal => {
-                        match_type && stored.is_some_and(|v| *v == metadata_value)
-                    }
-                    PrimitiveOperator::NotEqual => {
-                        !match_type || stored.is_some_and(|v| *v != metadata_value)
-                    }
-                    PrimitiveOperator::GreaterThan => {
-                        match_type && stored.is_some_and(|v| *v > metadata_value)
-                    }
-                    PrimitiveOperator::GreaterThanOrEqual => {
-                        match_type && stored.is_some_and(|v| *v >= metadata_value)
-                    }
-                    PrimitiveOperator::LessThan => {
-                        match_type && stored.is_some_and(|v| *v < metadata_value)
-                    }
-                    PrimitiveOperator::LessThanOrEqual => {
-                        match_type && stored.is_some_and(|v| *v <= metadata_value)
-                    }
+                    PrimitiveOperator::Equal => order == Some(Ordering::Equal),
+                    PrimitiveOperator::NotEqual => order != Some(Ordering::Equal),
+                    PrimitiveOperator::GreaterThan => order.is_some_and(Ordering::is_gt),
+                    PrimitiveOperator::GreaterThanOrEqual => order.is_some_and(Ordering::is_ge),
+                    PrimitiveOperator::LessThan => order.is_some_and(Ordering::is_lt),
+                    PrimitiveOperator::LessThanOrEqual => order.is_some_and(Ordering::is_le),
                 }
             }
             MetadataComparison::Set(set_operator, metadata_set_value) => {
@@ -632,6 +617,12 @@ impl CheckRecord for MetadataExpression {
                     (Some(MetadataValue::Str(val)), MetadataSetValue::Str(vec)) => {
                         vec.contains(val)
                     }
+                    (Some(MetadataValue::Int(i)), MetadataSetValue::Float(fs)) => fs
+                        .iter()
+                        .any(|f| cmp_int_float(*i, *f) == Some(Ordering::Equal)),
+                    (Some(MetadataValue::Float(f)), MetadataSetValue::Int(is)) => is
+                        .iter()
+                        .any(|i| cmp_int_float(*i, *f) == Some(Ordering::Equal)),
                     _ => false,
                 };
                 match set_operator {
