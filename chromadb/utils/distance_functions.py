@@ -13,19 +13,22 @@ def l2(x: Vector, y: Vector) -> float:
 
 
 def cosine(x: Vector, y: Vector) -> float:
-    # This epsilon is used to prevent division by zero, and the value is the same
-    # https://github.com/nmslib/hnswlib/blob/359b2ba87358224963986f709e593d799064ace6/python_bindings/bindings.cpp#L238
-
-    # We need to adapt the epsilon to the precision of the input
-    NORM_EPS = 1e-30
-    if x.dtype == np.float16 or y.dtype == np.float16:
-        NORM_EPS = 1e-7
-    return cast(
-        float,
-        (
-            1.0 - np.dot(x, y) / ((np.linalg.norm(x) * np.linalg.norm(y)) + NORM_EPS)
-        ).item(),
-    )
+    # Compute in float64: in float32 the squared norm of a tiny non-zero
+    # vector (e.g. [1e-26, 1e-25]) underflows to 0.0 while the dot product
+    # stays non-zero, so dividing by norm + epsilon produced distances far
+    # outside [0, 2] (e.g. -9999.0) that hijacked nearest-neighbour ranking.
+    x64 = x.astype(np.float64, copy=False)
+    y64 = y.astype(np.float64, copy=False)
+    norm_x = np.linalg.norm(x64)
+    norm_y = np.linalg.norm(y64)
+    if norm_x == 0.0 or norm_y == 0.0:
+        # Cosine distance is undefined for a zero vector; hnswlib's spec
+        # (and the previous epsilon behaviour) reports 1.0.
+        return 1.0
+    distance = 1.0 - np.dot(x64, y64) / (norm_x * norm_y)
+    # Clamp rounding noise (e.g. -1e-16 for identical vectors) to the
+    # valid cosine distance range.
+    return cast(float, float(min(2.0, max(0.0, distance))))
 
 
 def ip(x: Vector, y: Vector) -> float:
