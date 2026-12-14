@@ -326,33 +326,8 @@ class SqlSysDB(SqlDB, SysDB):
         )
 
         with self.tx() as cur:
-            databases = Table("databases")
-            db_query = (
-                self.querybuilder()
-                .from_(databases)
-                .select(databases.id)
-                .where(databases.name == ParameterValue(database))
-                .where(databases.tenant_id == ParameterValue(tenant))
-            )
-            db_sql, db_params = get_sql(db_query, self.parameter_format())
-            db_row = cur.execute(db_sql, db_params).fetchone()
-            if not db_row or db_row[0] is None:
-                tenants = Table("tenants")
-                tenant_query = (
-                    self.querybuilder()
-                    .from_(tenants)
-                    .select(tenants.id)
-                    .where(tenants.id == ParameterValue(tenant))
-                )
-                t_sql, t_params = get_sql(tenant_query, self.parameter_format())
-                if cur.execute(t_sql, t_params).fetchone() is None:
-                    raise NotFoundError(f"Tenant {tenant} not found")
-                raise NotFoundError(
-                    f"Database {database} not found for tenant {tenant}. Are you sure it exists?"
-                )
-            database_id = db_row[0]
-
             collections = Table("collections")
+            databases = Table("databases")
             insert_collection = (
                 self.querybuilder()
                 .into(collections)
@@ -372,13 +347,41 @@ class SqlSysDB(SqlDB, SysDB):
                         )
                     ),
                     ParameterValue(collection["dimension"]),
-                    ParameterValue(database_id),
+                    # Get the database id for the database with the given name and tenant
+                    self.querybuilder()
+                    .select(databases.id)
+                    .from_(databases)
+                    .where(databases.name == ParameterValue(database))
+                    .where(databases.tenant_id == ParameterValue(tenant)),
                 )
             )
             sql, params = get_sql(insert_collection, self.parameter_format())
             try:
                 cur.execute(sql, params)
             except self.unique_constraint_error() as e:
+                db_query = (
+                    self.querybuilder()
+                    .from_(databases)
+                    .select(databases.id)
+                    .where(databases.name == ParameterValue(database))
+                    .where(databases.tenant_id == ParameterValue(tenant))
+                )
+                db_sql, db_params = get_sql(db_query, self.parameter_format())
+                db_row = cur.execute(db_sql, db_params).fetchone()
+                if not db_row or db_row[0] is None:
+                    tenants = Table("tenants")
+                    tenant_query = (
+                        self.querybuilder()
+                        .from_(tenants)
+                        .select(tenants.id)
+                        .where(tenants.id == ParameterValue(tenant))
+                    )
+                    t_sql, t_params = get_sql(tenant_query, self.parameter_format())
+                    if cur.execute(t_sql, t_params).fetchone() is None:
+                        raise NotFoundError(f"Tenant {tenant} not found") from e
+                    raise NotFoundError(
+                        f"Database {database} not found for tenant {tenant}. Are you sure it exists?"
+                    ) from e
                 raise UniqueConstraintError(
                     f"Collection {collection['id']} already exists"
                 ) from e

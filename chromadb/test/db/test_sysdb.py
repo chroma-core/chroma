@@ -1,3 +1,6 @@
+import gc
+import threading
+from pathlib import Path
 from typing import Generator
 from uuid import uuid4
 
@@ -104,3 +107,55 @@ def test_create_collection_valid_and_duplicate_behavior_preserved(
     )
     assert created_again is False
     assert existing_col.id == col_id
+
+
+def test_create_collection_concurrent_persistent(tmp_path: Path) -> None:
+    system = System(
+        Settings(
+            is_persistent=True,
+            persist_directory=str(tmp_path),
+            chroma_sysdb_impl="chromadb.db.impl.sqlite.SqliteDB",
+        )
+    )
+    sysdb = system.instance(SqliteDB)
+    system.start()
+    try:
+        worker_count = 4
+        per_worker = 5
+        barrier = threading.Barrier(worker_count)
+        errors: list[BaseException] = []
+        errors_lock = threading.Lock()
+
+        def worker(worker_idx: int) -> None:
+            barrier.wait()
+            for item_idx in range(per_worker):
+                try:
+                    sysdb.create_collection(
+                        id=uuid4(),
+                        name=f"col_{worker_idx}_{item_idx}",
+                        schema=None,
+                        configuration=CreateCollectionConfiguration(),
+                        segments=[],
+                        tenant=DEFAULT_TENANT,
+                        database=DEFAULT_DATABASE,
+                    )
+                except BaseException as exc:
+                    with errors_lock:
+                        errors.append(exc)
+
+        threads = [
+            threading.Thread(target=worker, args=(idx,)) for idx in range(worker_count)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        collections = sysdb.get_collections(
+            tenant=DEFAULT_TENANT, database=DEFAULT_DATABASE
+        )
+        assert len(collections) == worker_count * per_worker
+    finally:
+        system.stop()
+        gc.collect()
