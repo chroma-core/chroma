@@ -34,15 +34,14 @@ For example, we can use AI to write a general purpose function that extracts nam
 <CodeGroup>
 ```python Python
 import json
-import os
-import openai
+from openai import OpenAI
 
-openai.api_key = os.getenv("OPENAI_API_KEY")
+openai_client = OpenAI()
 
 def extract_names(text: str) -> list[str]:
     system_prompt = "You are a name extractor. The user will give you text, and you must return a JSON array of names mentioned in the text. Do not include any explanation or formatting."
 
-    response = openai.ChatCompletion.create(
+    response = openai_client.chat.completions.create(
         model="gpt-4o",
         messages=[
             {"role": "system", "content": system_prompt},
@@ -50,8 +49,10 @@ def extract_names(text: str) -> list[str]:
         ]
     )
 
-    response = response.choices[0].message["content"]
-    return json.loads(response)
+    response_text = response.choices[0].message.content
+    if response_text is None:
+        raise ValueError("The completion did not return text.")
+    return json.loads(response_text)
 ```
 
 ```typescript TypeScript
