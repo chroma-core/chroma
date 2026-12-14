@@ -180,4 +180,6 @@ All elements in an array must be the same type, and empty arrays are not allowed
 ## Behaviors
 
 - If you add a record with an ID that already exists in the collection, it will be ignored without throwing an error. In order to overwrite data in your collection, you must [update](./update-data) the data.
+- Duplicate IDs within a single `add` call are rejected with a `DuplicateIDError`; the silent-ignore rule above applies only to records already stored in the collection. Deduplicate each batch before calling `add`.
 - If the supplied embeddings don't match the dimensionality of embeddings already in the collection, an exception will be raised.
+- The dimensionality check runs before the duplicate-ID check: adding an ID that already exists but supplying an embedding of the wrong dimension still raises instead of being silently ignored.
