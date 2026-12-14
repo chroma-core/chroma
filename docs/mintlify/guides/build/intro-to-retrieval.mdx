@@ -202,14 +202,13 @@ With the result from Chroma, we can build the correct context for an AI model.
 
 <CodeGroup>
 ```python Python
-import os
-import openai
+from openai import OpenAI
 
-openai.api_key = os.getenv("OPENAI_API_KEY")
+openai_client = OpenAI()
 
 prompt = f"{user_query}. Use this as context for answering: {context}"
 
-response = openai.ChatCompletion.create(
+response = openai_client.chat.completions.create(
     model="gpt-4o",
     messages=[
         {"role": "system", "content": "You are a helpful assistant"},
