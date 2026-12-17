@@ -8,7 +8,7 @@ use chroma_sqlite::{
     db::SqliteDb,
     helpers::{
         delete_array_metadata, delete_array_metadata_keys, delete_metadata, update_metadata,
-        upsert_array_metadata,
+        update_metadata_rows, upsert_array_metadata, SQLITE_BIND_LIMIT,
     },
     table::{
         Collections, EmbeddingFulltextSearch, EmbeddingMetadata, EmbeddingMetadataArray,
@@ -23,18 +23,34 @@ use chroma_types::{
     BooleanOperator, Chunk, CollectionUuid, CompositeExpression, ContainsOperator,
     DocumentExpression, DocumentOperator, LogRecord, Metadata, MetadataComparison,
     MetadataExpression, MetadataSetValue, MetadataValue, MetadataValueConversionError, Operation,
-    OperationRecord, PrimitiveOperator, Schema, SegmentUuid, SetOperator, UpdateMetadata,
-    UpdateMetadataValue, Where, CHROMA_DOCUMENT_KEY,
+    PrimitiveOperator, Schema, SegmentUuid, SetOperator, UpdateMetadata, UpdateMetadataValue,
+    Where, CHROMA_DOCUMENT_KEY,
 };
 use sea_query::{
-    Alias, DeleteStatement, Expr, ExprTrait, Func, InsertStatement, LikeExpr, OnConflict, Query,
-    SimpleExpr, SqliteQueryBuilder, UpdateStatement,
+    Alias, DeleteStatement, Expr, ExprTrait, Func, InsertStatement, IntoColumnRef, LikeExpr,
+    OnConflict, Query, ReturningClause, SimpleExpr, SqliteQueryBuilder, UpdateStatement,
 };
 use sea_query_binder::SqlxBinder;
 use sqlx::{Row, Sqlite, Transaction};
 use thiserror::Error;
 
 const SUBQ_ALIAS: &str = "filter_limit_subq";
+
+/// Bound parameters per `embeddings` row (segment_id, embedding_id, seq_id).
+const EMBEDDINGS_INSERT_CHUNK: usize = SQLITE_BIND_LIMIT / 3;
+/// Bound parameters per full-text-search row (rowid, string_value).
+const FTS_INSERT_CHUNK: usize = SQLITE_BIND_LIMIT / 2;
+
+/// One Add record from a maximal consecutive-Add run, prepared for the
+/// batched path. The document is already embedded into the metadata map
+/// (`chroma:document`), matching the per-record path.
+struct BatchedAdd<'a> {
+    seq_id: u64,
+    embedding_id: &'a str,
+    /// Record metadata plus the embedded `chroma:document` key, if any.
+    metadata: Option<UpdateMetadata>,
+    document: Option<&'a str>,
+}
 
 #[derive(Debug, Error)]
 pub enum SqliteMetadataError {
@@ -109,6 +125,272 @@ impl SqliteMetadataWriter {
             .await?
             .map(|row| row.try_get(0))
             .transpose()?)
+    }
+
+    /// Multi-row variant of [`Self::add_record_stmt`]: inserts a run of Adds
+    /// with `ON CONFLICT (segment_id, embedding_id) DO NOTHING`, returning
+    /// `(id, embedding_id)` for every row that was actually inserted.
+    /// Conflicting rows — an id that already exists, or a duplicate within
+    /// the same run — produce no RETURNING row, which preserves
+    /// first-Add-wins semantics.
+    fn add_records_stmt(
+        segment_id: SegmentUuid,
+        rows: &[(u64, String)],
+    ) -> Result<InsertStatement, SqliteMetadataError> {
+        let mut stmt = Query::insert();
+        stmt.into_table(Embeddings::Table).columns([
+            Embeddings::SegmentId,
+            Embeddings::EmbeddingId,
+            Embeddings::SeqId,
+        ]);
+        for (seq_id, embedding_id) in rows {
+            stmt.values([
+                segment_id.to_string().into(),
+                embedding_id.clone().into(),
+                (*seq_id).into(),
+            ])?;
+        }
+        Ok(stmt
+            .on_conflict(
+                OnConflict::columns([Embeddings::SegmentId, Embeddings::EmbeddingId])
+                    .do_nothing()
+                    .to_owned(),
+            )
+            .returning(ReturningClause::Columns(vec![
+                Embeddings::Id.into_column_ref(),
+                Embeddings::EmbeddingId.into_column_ref(),
+            ]))
+            .to_owned())
+    }
+
+    /// Insert a run of Adds into `embeddings`, chunked by the SQLite
+    /// bind-parameter limit, and map the RETURNING rows by `embedding_id`
+    /// (SQLite does not guarantee RETURNING row order) to the assigned row
+    /// id. Only actually-inserted rows appear in the map.
+    async fn add_records<C>(
+        tx: &mut C,
+        segment_id: SegmentUuid,
+        rows: &[(u64, String)],
+    ) -> Result<HashMap<String, u32>, SqliteMetadataError>
+    where
+        for<'connection> &'connection mut C: sqlx::Executor<'connection, Database = sqlx::Sqlite>,
+    {
+        let mut inserted = HashMap::new();
+        for chunk in rows.chunks(EMBEDDINGS_INSERT_CHUNK) {
+            let (stmt, values) =
+                Self::add_records_stmt(segment_id, chunk)?.build_sqlx(SqliteQueryBuilder);
+            let returning = sqlx::query_with(&stmt, values).fetch_all(&mut *tx).await?;
+            for row in returning {
+                let id: u32 = row.try_get(0)?;
+                let embedding_id: String = row.try_get(1)?;
+                inserted.entry(embedding_id).or_insert(id);
+            }
+        }
+        Ok(inserted)
+    }
+
+    /// Multi-row variant of [`Self::add_document_stmt`] for a run of Adds.
+    fn add_documents_stmt(rows: &[(u32, String)]) -> Result<InsertStatement, SqliteMetadataError> {
+        let mut stmt = Query::insert();
+        stmt.into_table(EmbeddingFulltextSearch::Table).columns([
+            EmbeddingFulltextSearch::Rowid,
+            EmbeddingFulltextSearch::StringValue,
+        ]);
+        for (rowid, document) in rows {
+            stmt.values([(*rowid).into(), document.clone().into()])?;
+        }
+        Ok(stmt)
+    }
+
+    /// True when every metadata value is a plain scalar that the multi-row
+    /// metadata upsert can express.
+    fn is_batchable_metadata(metadata: &UpdateMetadata) -> bool {
+        metadata.values().all(|value| {
+            matches!(
+                value,
+                UpdateMetadataValue::Bool(_)
+                    | UpdateMetadataValue::Int(_)
+                    | UpdateMetadataValue::Float(_)
+                    | UpdateMetadataValue::Str(_)
+            )
+        })
+    }
+
+    /// Per-record Add path, unchanged from before batching. Used for runs
+    /// whose metadata the batched statements cannot express (None deletes,
+    /// array values, sparse vectors).
+    async fn apply_add_run_legacy<C>(
+        tx: &mut C,
+        segment_id: SegmentUuid,
+        adds: &[BatchedAdd<'_>],
+        schema: &mut Option<Schema>,
+    ) -> Result<bool, SqliteMetadataError>
+    where
+        for<'connection> &'connection mut C: sqlx::Executor<'connection, Database = sqlx::Sqlite>,
+    {
+        let mut schema_modified = false;
+        for add in adds {
+            if let Some(offset_id) =
+                Self::add_record(tx, segment_id, add.seq_id, add.embedding_id.to_string()).await?
+            {
+                if let Some(meta) = add.metadata.clone() {
+                    for (key, value) in meta.iter() {
+                        if Self::ensure_schema_for_update_value(schema, key, value) {
+                            schema_modified = true;
+                        }
+                    }
+                    Self::write_metadata(tx, offset_id, meta).await?;
+                }
+                if let Some(doc) = add.document {
+                    Self::add_document(tx, offset_id, doc.to_string()).await?;
+                }
+            }
+        }
+        Ok(schema_modified)
+    }
+
+    /// Apply a maximal run of consecutive Add records.
+    ///
+    /// The run's `embeddings` rows are inserted with one multi-row
+    /// `INSERT ... ON CONFLICT DO NOTHING RETURNING id, embedding_id`
+    /// statement per bind-limit chunk; the inserted records' scalar metadata
+    /// is upserted with one multi-row statement per chunk; their documents
+    /// are inserted into the FTS table with one multi-row statement per
+    /// chunk. This collapses the per-record sequence of four awaited
+    /// statements (embeddings insert, scalar upsert, array-table cleanup,
+    /// FTS insert) into a handful of statements per run.
+    ///
+    /// Records whose Add did not insert (id already present, or duplicated
+    /// within the run) are skipped entirely, matching the per-record path:
+    /// no metadata, no document, no schema effect (first Add wins).
+    async fn apply_add_run<C>(
+        tx: &mut C,
+        segment_id: SegmentUuid,
+        adds: &[BatchedAdd<'_>],
+        schema: &mut Option<Schema>,
+    ) -> Result<bool, SqliteMetadataError>
+    where
+        for<'connection> &'connection mut C: sqlx::Executor<'connection, Database = sqlx::Sqlite>,
+    {
+        // Fail-safe: only batch when every record's metadata consists of
+        // plain scalars — the common ingest case. Anything else keeps the
+        // unchanged per-record path so `write_metadata`'s exact
+        // scalar/array/None-delete semantics are preserved.
+        if adds.iter().any(|add| {
+            add.metadata
+                .as_ref()
+                .is_some_and(|meta| !Self::is_batchable_metadata(meta))
+        }) {
+            return Self::apply_add_run_legacy(tx, segment_id, adds, schema).await;
+        }
+
+        let mut schema_modified = false;
+
+        // 1. Insert the run's embeddings rows.
+        let rows: Vec<(u64, String)> = adds
+            .iter()
+            .map(|add| (add.seq_id, add.embedding_id.to_string()))
+            .collect();
+        let inserted = Self::add_records(tx, segment_id, &rows).await?;
+
+        // 2. Metadata and documents for the inserted records only. A
+        //    duplicate id in the run maps to the same row id as its first
+        //    occurrence; only the first occurrence may be processed.
+        let mut processed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut scalar_rows: Vec<(u32, String, MetadataValue)> = Vec::new();
+        let mut document_rows: Vec<(u32, String)> = Vec::new();
+        let mut array_cleanup_pairs: Vec<(u32, String)> = Vec::new();
+        for add in adds {
+            let Some(&offset_id) = inserted.get(add.embedding_id) else {
+                continue;
+            };
+            if !processed.insert(add.embedding_id) {
+                continue;
+            }
+            if let Some(meta) = &add.metadata {
+                for (key, value) in meta.iter() {
+                    if Self::ensure_schema_for_update_value(schema, key, value) {
+                        schema_modified = true;
+                    }
+                }
+                if !meta.is_empty() {
+                    // Collect the exact `(id, key)` array-table cleanup
+                    // pairs: precisely the union of the per-record
+                    // `delete_array_metadata_keys(id, keys)` deletes that
+                    // `write_metadata` issues for each successfully inserted
+                    // record — only the keys this record actually writes as
+                    // scalars, never other records' keys. Exact pairs (not a
+                    // cross-product over the run's key union, and never
+                    // skipped at high key counts) are required for
+                    // behavioral equivalence on every database state,
+                    // including databases carrying orphaned array rows. See
+                    // the cleanup statement below.
+                    for (key, value) in meta.iter() {
+                        array_cleanup_pairs.push((offset_id, key.clone()));
+                        scalar_rows.push((
+                            offset_id,
+                            key.clone(),
+                            MetadataValue::try_from(value)
+                                .expect("scalar metadata converts to MetadataValue"),
+                        ));
+                    }
+                }
+            }
+            if let Some(doc) = add.document {
+                document_rows.push((offset_id, doc.to_string()));
+            }
+        }
+
+        // 2a. Array-table cleanup: delete exactly the collected `(id, key)`
+        //     pairs, chunked at two bound parameters per pair (999 / 2 =
+        //     499 pairs). This is behaviorally identical to the per-record
+        //     path on EVERY database state: the per-record path issues
+        //     `DELETE … WHERE id = ? AND key IN (keys_i)` per inserted
+        //     record, so its union is exactly this pair set — a cross-
+        //     product over `id IN (ids) AND key IN (union)` would delete
+        //     rows the per-record path keeps, and skipping cleanup at high
+        //     key counts would leave rows it deletes.
+        //
+        //     Orphaned array rows CAN exist: the sysdb
+        //     `delete_collection_with_conn` path deletes `embeddings` rows
+        //     without cleaning this table, foreign keys are disabled for
+        //     this connection, and SQLite reuses freed rowids — so a fresh
+        //     insert can inherit a deleted collection's array rows. That
+        //     pre-existing collection-delete bug is out of scope here; this
+        //     cleanup deliberately matches the per-record path's behavior
+        //     on such states (cleaning only the pairs actually written)
+        //     rather than trying to repair them.
+        if !array_cleanup_pairs.is_empty() {
+            let chunk_size = (SQLITE_BIND_LIMIT / 2).max(1);
+            for chunk in array_cleanup_pairs.chunks(chunk_size) {
+                let mut condition = Expr::col(EmbeddingMetadataArray::Id)
+                    .eq(chunk[0].0)
+                    .and(Expr::col(EmbeddingMetadataArray::Key).eq(chunk[0].1.clone()));
+                for (id, key) in &chunk[1..] {
+                    condition = condition.or(Expr::col(EmbeddingMetadataArray::Id)
+                        .eq(*id)
+                        .and(Expr::col(EmbeddingMetadataArray::Key).eq(key.clone())));
+                }
+                let (sql, values) = Query::delete()
+                    .from_table(EmbeddingMetadataArray::Table)
+                    .and_where(condition)
+                    .to_owned()
+                    .build_sqlx(SqliteQueryBuilder);
+                sqlx::query_with(&sql, values).execute(&mut *tx).await?;
+            }
+        }
+
+        // 2b. Scalar metadata upsert (multi-row, chunked by bind limit).
+        update_metadata_rows::<EmbeddingMetadata, _>(tx, scalar_rows).await?;
+
+        // 3. FTS documents (multi-row, chunked by bind limit). Row ids come
+        //    from freshly inserted embeddings rows, so no conflicts.
+        for chunk in document_rows.chunks(FTS_INSERT_CHUNK) {
+            let (sql, values) = Self::add_documents_stmt(chunk)?.build_sqlx(SqliteQueryBuilder);
+            sqlx::query_with(&sql, values).execute(&mut *tx).await?;
+        }
+
+        Ok(schema_modified)
     }
 
     fn update_record_stmt(
@@ -425,57 +707,71 @@ impl SqliteMetadataWriter {
         let mut schema = schema;
         let mut schema_modified = false;
         let mut max_seq_id = u64::MIN;
-        for (
-            LogRecord {
-                log_offset,
-                record:
-                    OperationRecord {
-                        id,
-                        metadata,
-                        document,
-                        operation,
-                        ..
-                    },
-            },
-            _,
-        ) in logs.iter()
-        {
-            let log_offset_unsigned = (*log_offset).try_into()?;
+
+        // Visible records in log order (Chunk iteration skips invisible
+        // entries, matching the previous per-record loop).
+        let records: Vec<&LogRecord> = logs.iter().map(|(record, _)| record).collect();
+        let mut index = 0;
+        while index < records.len() {
+            let record = records[index];
+            let log_offset_unsigned = record.log_offset.try_into()?;
             max_seq_id = max_seq_id.max(log_offset_unsigned);
-            let mut metadata_owned = metadata.clone();
-            if let Some(doc) = document {
-                let mut doc_embedded_meta = metadata_owned.unwrap_or_default();
-                doc_embedded_meta.insert(
-                    CHROMA_DOCUMENT_KEY.to_string(),
-                    UpdateMetadataValue::Str(doc.clone()),
-                );
-                metadata_owned = Some(doc_embedded_meta);
-            }
-            match operation {
+
+            match record.record.operation {
                 Operation::BackfillFn => {
-                    continue;
+                    index += 1;
                 }
                 Operation::Add => {
-                    if let Some(offset_id) =
-                        Self::add_record(tx, segment_id, log_offset_unsigned, id.clone()).await?
+                    // Batch only maximal runs of consecutive Adds; every
+                    // other operation keeps the per-record path below so
+                    // same-id multi-op semantics never reorder.
+                    let mut end = index;
+                    while end < records.len()
+                        && matches!(records[end].record.operation, Operation::Add)
                     {
-                        if let Some(meta) = metadata_owned {
-                            for (key, value) in meta.iter() {
-                                if Self::ensure_schema_for_update_value(&mut schema, key, value) {
-                                    schema_modified = true;
-                                }
-                            }
-                            Self::write_metadata(tx, offset_id, meta).await?;
-                        }
-
-                        if let Some(doc) = document {
-                            Self::add_document(tx, offset_id, doc.clone()).await?;
-                        }
+                        end += 1;
                     }
+                    let run = records[index..end]
+                        .iter()
+                        .map(|record| {
+                            let mut metadata = record.record.metadata.clone();
+                            if let Some(doc) = &record.record.document {
+                                let mut doc_embedded_meta = metadata.unwrap_or_default();
+                                doc_embedded_meta.insert(
+                                    CHROMA_DOCUMENT_KEY.to_string(),
+                                    UpdateMetadataValue::Str(doc.clone()),
+                                );
+                                metadata = Some(doc_embedded_meta);
+                            }
+                            Ok(BatchedAdd {
+                                seq_id: record.log_offset.try_into()?,
+                                embedding_id: &record.record.id,
+                                metadata,
+                                document: record.record.document.as_deref(),
+                            })
+                        })
+                        .collect::<Result<Vec<BatchedAdd<'_>>, SqliteMetadataError>>()?;
+                    schema_modified |=
+                        Self::apply_add_run(tx, segment_id, &run, &mut schema).await?;
+                    index = end;
                 }
                 Operation::Update => {
-                    if let Some(offset_id) =
-                        Self::update_record(tx, segment_id, log_offset_unsigned, id.clone()).await?
+                    let mut metadata_owned = record.record.metadata.clone();
+                    if let Some(doc) = &record.record.document {
+                        let mut doc_embedded_meta = metadata_owned.unwrap_or_default();
+                        doc_embedded_meta.insert(
+                            CHROMA_DOCUMENT_KEY.to_string(),
+                            UpdateMetadataValue::Str(doc.clone()),
+                        );
+                        metadata_owned = Some(doc_embedded_meta);
+                    }
+                    if let Some(offset_id) = Self::update_record(
+                        tx,
+                        segment_id,
+                        log_offset_unsigned,
+                        record.record.id.clone(),
+                    )
+                    .await?
                     {
                         if let Some(meta) = metadata_owned {
                             for (key, value) in meta.iter() {
@@ -486,16 +782,30 @@ impl SqliteMetadataWriter {
                             Self::write_metadata(tx, offset_id, meta).await?;
                         }
 
-                        if let Some(doc) = document {
+                        if let Some(doc) = &record.record.document {
                             Self::delete_document(tx, offset_id).await?;
                             Self::add_document(tx, offset_id, doc.clone()).await?;
                         }
                     }
+                    index += 1;
                 }
                 Operation::Upsert => {
-                    let offset_id =
-                        Self::upsert_record(tx, segment_id, log_offset_unsigned, id.clone())
-                            .await?;
+                    let mut metadata_owned = record.record.metadata.clone();
+                    if let Some(doc) = &record.record.document {
+                        let mut doc_embedded_meta = metadata_owned.unwrap_or_default();
+                        doc_embedded_meta.insert(
+                            CHROMA_DOCUMENT_KEY.to_string(),
+                            UpdateMetadataValue::Str(doc.clone()),
+                        );
+                        metadata_owned = Some(doc_embedded_meta);
+                    }
+                    let offset_id = Self::upsert_record(
+                        tx,
+                        segment_id,
+                        log_offset_unsigned,
+                        record.record.id.clone(),
+                    )
+                    .await?;
 
                     if let Some(meta) = metadata_owned {
                         for (key, value) in meta.iter() {
@@ -506,18 +816,21 @@ impl SqliteMetadataWriter {
                         Self::write_metadata(tx, offset_id, meta).await?;
                     }
 
-                    if let Some(doc) = document {
+                    if let Some(doc) = &record.record.document {
                         Self::delete_document(tx, offset_id).await?;
                         Self::add_document(tx, offset_id, doc.clone()).await?;
                     }
+                    index += 1;
                 }
                 Operation::Delete => {
-                    if let Some(offset_id) = Self::delete_record(tx, segment_id, id.clone()).await?
+                    if let Some(offset_id) =
+                        Self::delete_record(tx, segment_id, record.record.id.clone()).await?
                     {
                         delete_metadata::<EmbeddingMetadata, _, _>(tx, offset_id).await?;
                         delete_array_metadata(tx, offset_id).await?;
                         Self::delete_document(tx, offset_id).await?;
                     }
+                    index += 1;
                 }
             }
         }
@@ -1164,10 +1477,14 @@ mod tests {
         strategies::{any_collection_data_and_where_filter, TestCollectionData},
         Chunk, CollectionAndSegments, ContainsOperator, DocumentOperator, LogRecord,
         MetadataComparison, MetadataExpression, MetadataValue, Operation, OperationRecord,
-        PrimitiveOperator, UpdateMetadataValue, Where,
+        PrimitiveOperator, Schema, SegmentUuid, UpdateMetadata, UpdateMetadataValue, Where,
     };
     use proptest::prelude::*;
-    use std::collections::HashMap;
+    use sqlx::Row;
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use std::time::Instant;
     use tokio::runtime::Runtime;
 
     proptest! {
@@ -3186,5 +3503,1459 @@ mod tests {
         let plan = make_get_plan(&cas, Some(contains_arr));
         let result = reader.get(plan).await.expect("get");
         assert_eq!(result.result.records.len(), 0);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Add-run batching (#7895): behavioral equivalence tests.
+    //
+    // These tests pin the CURRENT `apply_logs` semantics that batching must
+    // preserve:
+    //   * only maximal runs of consecutive Add records are batched;
+    //   * the first Add for an id wins; later Adds for the same id in the
+    //     same run are skipped entirely (no metadata, no document, no schema
+    //     effect), whether the conflict is intra-run or with an existing row;
+    //   * Update/Upsert/Delete keep the per-record path and ordering;
+    //   * multi-row statements must respect SQLite's bind-parameter limit.
+    //
+    // They pass on the unbatched implementation and must keep passing after
+    // batching lands. Perf evidence lives in `bench_apply_logs_add_batch`.
+    // ─────────────────────────────────────────────────────────────────────
+
+    fn scalar_meta(entries: &[(&str, UpdateMetadataValue)]) -> Option<UpdateMetadata> {
+        Some(
+            entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect::<UpdateMetadata>(),
+        )
+    }
+
+    fn add_log(
+        log_offset: i64,
+        id: &str,
+        metadata: Option<UpdateMetadata>,
+        document: Option<&str>,
+    ) -> LogRecord {
+        LogRecord {
+            log_offset,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata,
+                document: document.map(|d| d.to_string()),
+                operation: Operation::Add,
+                embedding: None,
+                encoding: None,
+            },
+        }
+    }
+
+    fn update_log(
+        log_offset: i64,
+        id: &str,
+        metadata: Option<UpdateMetadata>,
+        document: Option<&str>,
+    ) -> LogRecord {
+        LogRecord {
+            log_offset,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata,
+                document: document.map(|d| d.to_string()),
+                operation: Operation::Update,
+                embedding: None,
+                encoding: None,
+            },
+        }
+    }
+
+    fn upsert_log(
+        log_offset: i64,
+        id: &str,
+        metadata: Option<UpdateMetadata>,
+        document: Option<&str>,
+    ) -> LogRecord {
+        LogRecord {
+            log_offset,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata,
+                document: document.map(|d| d.to_string()),
+                operation: Operation::Upsert,
+                embedding: None,
+                encoding: None,
+            },
+        }
+    }
+
+    fn delete_log(log_offset: i64, id: &str) -> LogRecord {
+        LogRecord {
+            log_offset,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata: None,
+                document: None,
+                operation: Operation::Delete,
+                embedding: None,
+                encoding: None,
+            },
+        }
+    }
+
+    /// Assert the SQLite segment state matches the reference segment,
+    /// compared by record id (documents + metadata projection).
+    async fn assert_state_matches_reference(
+        reader: &SqliteMetadataReader,
+        ref_seg: &TestReferenceSegment,
+        cas: &CollectionAndSegments,
+    ) {
+        let plan = Get {
+            scan: Scan {
+                collection_and_segments: cas.clone(),
+                shard_index: 0,
+                num_shards: 1,
+                log_upper_bound_offset: 0,
+            },
+            filter: Filter {
+                query_ids: None,
+                where_clause: None,
+            },
+            limit: Limit {
+                offset: 0,
+                limit: None,
+            },
+            proj: Projection {
+                document: true,
+                embedding: false,
+                metadata: true,
+            },
+        };
+        let ref_get = ref_seg.get(plan.clone()).expect("reference get");
+        let sqlite_get = reader.get(plan).await.expect("sqlite get");
+        let by_id = |records: Vec<chroma_types::operator::ProjectionRecord>| {
+            let mut map = BTreeMap::new();
+            for record in records {
+                map.insert(record.id.clone(), (record.document, record.metadata));
+            }
+            map
+        };
+        assert_eq!(
+            by_id(sqlite_get.result.records),
+            by_id(ref_get.result.records),
+            "sqlite state diverged from reference segment"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_run_duplicate_ids_first_wins() {
+        let mut ref_seg = TestReferenceSegment::default();
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // A run of consecutive Adds where id1 appears three times: only the
+        // first occurrence's metadata and document may be attached.
+        let logs = vec![
+            add_log(
+                0,
+                "id1",
+                scalar_meta(&[
+                    ("a", UpdateMetadataValue::Int(1)),
+                    ("s", UpdateMetadataValue::Str("v1".to_string())),
+                ]),
+                Some("first doc"),
+            ),
+            add_log(
+                1,
+                "id1",
+                scalar_meta(&[
+                    ("a", UpdateMetadataValue::Int(2)),
+                    ("s", UpdateMetadataValue::Str("v2".to_string())),
+                ]),
+                Some("second doc"),
+            ),
+            add_log(
+                2,
+                "id2",
+                scalar_meta(&[("b", UpdateMetadataValue::Bool(true))]),
+                None,
+            ),
+            add_log(
+                3,
+                "id1",
+                scalar_meta(&[("a", UpdateMetadataValue::Int(3))]),
+                Some("third doc"),
+            ),
+            add_log(4, "id3", None, Some("doc only")),
+        ];
+
+        ref_seg.apply_logs(logs.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        assert_state_matches_reference(&reader, &ref_seg, &cas).await;
+
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), 3);
+        let id1 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "id1")
+            .expect("id1 present");
+        assert_eq!(id1.document.as_deref(), Some("first doc"));
+        let md = id1.metadata.as_ref().expect("id1 metadata");
+        assert_eq!(md.get("a"), Some(&MetadataValue::Int(1)));
+        assert_eq!(md.get("s"), Some(&MetadataValue::Str("v1".to_string())));
+
+        // Raw check: the skipped duplicate Adds must not have written
+        // metadata rows or FTS rows for id1.
+        let embedding_row_id: i64 =
+            sqlx::query("SELECT id FROM embeddings WHERE segment_id = ? AND embedding_id = 'id1'")
+                .bind(seg_id.to_string())
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("id1 row")
+                .get(0);
+        let meta_row_count: i64 =
+            sqlx::query("SELECT COUNT(*) FROM embedding_metadata WHERE id = ?")
+                .bind(embedding_row_id)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("meta count")
+                .get(0);
+        // Keys: a, s, chroma:document — nothing from the duplicate Adds.
+        assert_eq!(meta_row_count, 3);
+        let fts_value: String =
+            sqlx::query("SELECT string_value FROM embedding_fulltext_search WHERE rowid = ?")
+                .bind(embedding_row_id)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("fts row")
+                .get(0);
+        assert_eq!(fts_value, "first doc");
+    }
+
+    #[tokio::test]
+    async fn test_add_run_mixed_operations_across_boundaries() {
+        let mut ref_seg = TestReferenceSegment::default();
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        let logs = vec![
+            add_log(
+                0,
+                "id1",
+                scalar_meta(&[("x", UpdateMetadataValue::Int(1))]),
+                None,
+            ),
+            add_log(
+                1,
+                "id2",
+                scalar_meta(&[("y", UpdateMetadataValue::Int(2))]),
+                Some("doc2"),
+            ),
+            update_log(
+                2,
+                "id1",
+                scalar_meta(&[
+                    ("x", UpdateMetadataValue::Int(5)),
+                    ("z", UpdateMetadataValue::Str("added".to_string())),
+                ]),
+                None,
+            ),
+            add_log(
+                3,
+                "id3",
+                scalar_meta(&[("w", UpdateMetadataValue::Float(3.5))]),
+                None,
+            ),
+            delete_log(4, "id2"),
+            add_log(
+                5,
+                "id2",
+                scalar_meta(&[("y2", UpdateMetadataValue::Int(9))]),
+                Some("doc2b"),
+            ),
+            upsert_log(
+                6,
+                "id4",
+                scalar_meta(&[("u", UpdateMetadataValue::Bool(false))]),
+                Some("doc4"),
+            ),
+            upsert_log(
+                7,
+                "id1",
+                scalar_meta(&[("x", UpdateMetadataValue::Int(7))]),
+                Some("doc1b"),
+            ),
+            add_log(8, "id5", None, None),
+            add_log(
+                9,
+                "id1",
+                scalar_meta(&[("x", UpdateMetadataValue::Int(99))]),
+                Some("ignored"),
+            ),
+        ];
+
+        ref_seg.apply_logs(logs.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        assert_state_matches_reference(&reader, &ref_seg, &cas).await;
+
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), 5);
+
+        fn find<'a>(
+            records: &'a [chroma_types::operator::ProjectionRecord],
+            id: &str,
+            msg: &str,
+        ) -> &'a chroma_types::operator::ProjectionRecord {
+            records
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap_or_else(|| panic!("{msg}"))
+        }
+
+        // id1: Add, Update, Upsert, then a skipped duplicate Add.
+        let id1 = find(&result.result.records, "id1", "id1 present");
+        assert_eq!(id1.document.as_deref(), Some("doc1b"));
+        let md = id1.metadata.as_ref().expect("id1 metadata");
+        assert_eq!(md.get("x"), Some(&MetadataValue::Int(7)));
+        assert_eq!(md.get("z"), Some(&MetadataValue::Str("added".to_string())));
+
+        // id2: Add, Delete, re-Add — delete-then-add ordering preserved.
+        let id2 = find(&result.result.records, "id2", "id2 present");
+        assert_eq!(id2.document.as_deref(), Some("doc2b"));
+        let md = id2.metadata.as_ref().expect("id2 metadata");
+        assert_eq!(md.get("y2"), Some(&MetadataValue::Int(9)));
+        assert!(!md.contains_key("y"));
+
+        // id3: batched Add between non-Add ops.
+        let id3 = find(&result.result.records, "id3", "id3 present");
+        assert_eq!(
+            id3.metadata.as_ref().unwrap().get("w"),
+            Some(&MetadataValue::Float(3.5))
+        );
+
+        // id4: Upsert of a new id.
+        let id4 = find(&result.result.records, "id4", "id4 present");
+        assert_eq!(id4.document.as_deref(), Some("doc4"));
+        assert_eq!(
+            id4.metadata.as_ref().unwrap().get("u"),
+            Some(&MetadataValue::Bool(false))
+        );
+
+        // id5: bare Add (no metadata, no document).
+        let id5 = find(&result.result.records, "id5", "id5 present");
+        assert!(id5.metadata.is_none());
+        assert!(id5.document.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_add_run_spans_statement_chunk_boundaries() {
+        let mut ref_seg = TestReferenceSegment::default();
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // 700 consecutive Adds: crosses the embeddings chunk (999/3 = 333
+        // rows), the metadata chunk (999/6 = 166 rows) and the FTS chunk
+        // (999/2 = 499 rows). The final Add repeats "id0000", whose first
+        // occurrence landed in the first embeddings chunk — first Add wins.
+        const N: usize = 700;
+        let mut logs = Vec::with_capacity(N + 1);
+        for i in 0..N {
+            logs.push(add_log(
+                i as i64,
+                &format!("id{i:04}"),
+                scalar_meta(&[
+                    ("n", UpdateMetadataValue::Int(i as i64)),
+                    ("s", UpdateMetadataValue::Str(format!("value {i}"))),
+                ]),
+                Some(format!("document body {i}").as_str()),
+            ));
+        }
+        logs.push(add_log(
+            N as i64,
+            "id0000",
+            scalar_meta(&[("n", UpdateMetadataValue::Int(-1))]),
+            Some("duplicate doc"),
+        ));
+
+        ref_seg.apply_logs(logs.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        assert_state_matches_reference(&reader, &ref_seg, &cas).await;
+
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), N);
+
+        let id0 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "id0000")
+            .expect("id0000 present");
+        assert_eq!(id0.document.as_deref(), Some("document body 0"));
+        let md = id0.metadata.as_ref().expect("id0000 metadata");
+        assert_eq!(md.get("n"), Some(&MetadataValue::Int(0)));
+
+        let id_last = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == format!("id{:04}", N - 1))
+            .expect("last id present");
+        assert_eq!(
+            id_last.metadata.as_ref().unwrap().get("n"),
+            Some(&MetadataValue::Int((N - 1) as i64))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_run_existing_ids_skipped_and_later_ops_apply() {
+        let mut ref_seg = TestReferenceSegment::default();
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // Seed: id1 already exists with metadata and a document.
+        let seed = vec![add_log(
+            0,
+            "id1",
+            scalar_meta(&[("a", UpdateMetadataValue::Int(1))]),
+            Some("one"),
+        )];
+        ref_seg.apply_logs(seed.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(seed.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply seed");
+        tx.commit().await.expect("commit seed");
+
+        // Second call: an Add for the existing id must be skipped entirely,
+        // while a fresh id in the same run is batched normally and a later
+        // Update to the existing id still applies.
+        let logs = vec![
+            add_log(
+                1,
+                "id1",
+                scalar_meta(&[("a", UpdateMetadataValue::Int(2))]),
+                Some("two"),
+            ),
+            add_log(
+                2,
+                "id2",
+                scalar_meta(&[("b", UpdateMetadataValue::Int(2))]),
+                None,
+            ),
+            update_log(
+                3,
+                "id1",
+                scalar_meta(&[("c", UpdateMetadataValue::Int(3))]),
+                Some("one-b"),
+            ),
+        ];
+        ref_seg.apply_logs(logs.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        assert_state_matches_reference(&reader, &ref_seg, &cas).await;
+
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), 2);
+
+        let id1 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "id1")
+            .expect("id1 present");
+        // Skipped Add must not have overwritten metadata or document; the
+        // Update must have merged c=3 and replaced the document.
+        assert_eq!(id1.document.as_deref(), Some("one-b"));
+        let md = id1.metadata.as_ref().expect("id1 metadata");
+        assert_eq!(md.get("a"), Some(&MetadataValue::Int(1)));
+        assert_eq!(md.get("c"), Some(&MetadataValue::Int(3)));
+
+        let id2 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "id2")
+            .expect("id2 present");
+        assert_eq!(
+            id2.metadata.as_ref().unwrap().get("b"),
+            Some(&MetadataValue::Int(2))
+        );
+
+        // Raw check: id1's FTS row must hold the updated document, and its
+        // scalar metadata must not contain the skipped Add's value anywhere.
+        let embedding_row_id: i64 =
+            sqlx::query("SELECT id FROM embeddings WHERE segment_id = ? AND embedding_id = 'id1'")
+                .bind(seg_id.to_string())
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("id1 row")
+                .get(0);
+        let fts_value: String =
+            sqlx::query("SELECT string_value FROM embedding_fulltext_search WHERE rowid = ?")
+                .bind(embedding_row_id)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("fts row")
+                .get(0);
+        assert_eq!(fts_value, "one-b");
+        let overwritten_rows: i64 =
+            sqlx::query("SELECT COUNT(*) FROM embedding_metadata WHERE id = ? AND int_value = 2")
+                .bind(embedding_row_id)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("count")
+                .get(0);
+        assert_eq!(overwritten_rows, 0);
+    }
+
+    #[tokio::test]
+    async fn test_add_run_with_array_metadata_mixed_with_scalar() {
+        let mut ref_seg = TestReferenceSegment::default();
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // Array-valued Add metadata forces the WHOLE consecutive Add run
+        // onto the unchanged per-record path (batching is all-or-nothing per
+        // run, so no neighbour is batched either); this pins that fallback.
+        let logs = vec![
+            add_log(
+                0,
+                "id1",
+                scalar_meta(&[
+                    (
+                        "tags",
+                        UpdateMetadataValue::StringArray(vec!["a".to_string(), "b".to_string()]),
+                    ),
+                    ("scalar", UpdateMetadataValue::Str("s1".to_string())),
+                ]),
+                None,
+            ),
+            add_log(
+                1,
+                "id2",
+                scalar_meta(&[("n", UpdateMetadataValue::Int(2))]),
+                Some("doc2"),
+            ),
+            add_log(
+                2,
+                "id3",
+                scalar_meta(&[("scores", UpdateMetadataValue::IntArray(vec![1, 2]))]),
+                None,
+            ),
+        ];
+
+        ref_seg.apply_logs(logs.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        assert_state_matches_reference(&reader, &ref_seg, &cas).await;
+
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), 3);
+        let id1 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "id1")
+            .expect("id1 present");
+        let md = id1.metadata.as_ref().expect("id1 metadata");
+        assert_eq!(
+            md.get("tags"),
+            Some(&MetadataValue::StringArray(vec![
+                "a".to_string(),
+                "b".to_string()
+            ]))
+        );
+        assert_eq!(
+            md.get("scalar"),
+            Some(&MetadataValue::Str("s1".to_string()))
+        );
+        let id3 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "id3")
+            .expect("id3 present");
+        assert_eq!(
+            id3.metadata.as_ref().unwrap().get("scores"),
+            Some(&MetadataValue::IntArray(vec![1, 2]))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_run_schema_outcome_first_add_wins() {
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // Only records whose Add actually inserted a row may contribute to
+        // the schema outcome. The duplicate Add carries a `ghost_key` no
+        // other record has: if any implementation wrongly ran the schema
+        // accumulation for skipped duplicates, `ghost_key` would leak into
+        // the returned schema and this test would fail.
+        let logs = vec![
+            add_log(
+                0,
+                "id1",
+                scalar_meta(&[("str_key", UpdateMetadataValue::Str("v".to_string()))]),
+                None,
+            ),
+            add_log(
+                1,
+                "id1",
+                scalar_meta(&[
+                    ("int_key", UpdateMetadataValue::Int(1)),
+                    ("ghost_key", UpdateMetadataValue::Str("ghost".to_string())),
+                ]),
+                None,
+            ),
+            add_log(
+                2,
+                "id2",
+                scalar_meta(&[("int_key", UpdateMetadataValue::Int(2))]),
+                None,
+            ),
+        ];
+        let mut tx = writer.begin().await.expect("begin tx");
+        let outcome = writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                Some(Schema::default()),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let schema_update = outcome
+            .schema_update
+            .clone()
+            .expect("schema should be modified");
+        let serialized = serde_json::to_string(&schema_update).expect("serialize schema");
+        assert!(serialized.contains("str_key"));
+        assert!(serialized.contains("int_key"));
+        // The skipped duplicate Add's unique key must not leak into the
+        // schema (first Add wins).
+        assert!(
+            !serialized.contains("ghost_key"),
+            "ghost_key from the skipped duplicate Add leaked into the schema: {serialized}"
+        );
+        // ... and must not have been written to the scalar metadata table.
+        let ghost_rows: i64 =
+            sqlx::query("SELECT COUNT(*) FROM embedding_metadata WHERE key = 'ghost_key'")
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("ghost count")
+                .get(0);
+        assert_eq!(ghost_rows, 0, "ghost_key rows must not exist");
+
+        // A follow-up run against the ACCUMULATED schema (as the backfill
+        // caller reuses `schema_update`) that introduces no new keys must
+        // not report a schema update.
+        let logs2 = vec![add_log(
+            3,
+            "id3",
+            scalar_meta(&[("str_key", UpdateMetadataValue::Str("x".to_string()))]),
+            None,
+        )];
+        let mut tx = writer.begin().await.expect("begin tx");
+        let outcome2 = writer
+            .apply_logs(
+                Chunk::new(logs2.into()),
+                seg_id,
+                outcome.schema_update,
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs2");
+        tx.commit().await.expect("commit2");
+        assert!(
+            outcome2.schema_update.is_none(),
+            "no new keys -> no schema update"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_run_with_backfill_record_between_adds() {
+        let mut ref_seg = TestReferenceSegment::default();
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // BackfillFn records are no-ops for state but still contribute to
+        // max_seq_id and break Add runs.
+        let mut backfill_log = add_log(1, "id_skipped", None, None);
+        backfill_log.record.operation = Operation::BackfillFn;
+        let logs = vec![
+            add_log(
+                0,
+                "id1",
+                scalar_meta(&[("a", UpdateMetadataValue::Int(1))]),
+                None,
+            ),
+            backfill_log,
+            add_log(
+                2,
+                "id2",
+                scalar_meta(&[("b", UpdateMetadataValue::Int(2))]),
+                None,
+            ),
+        ];
+
+        ref_seg.apply_logs(logs.clone(), seg_id);
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        assert_state_matches_reference(&reader, &ref_seg, &cas).await;
+
+        // max_seq_id must cover every log offset, including BackfillFn's.
+        let max_seq_id = reader
+            .current_max_seq_id(&seg_id)
+            .await
+            .expect("max seq id");
+        assert_eq!(max_seq_id, 2);
+
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), 2);
+    }
+
+    /// Seeds the reachable orphan state produced by the pre-existing
+    /// `sysdb::delete_collection_with_conn` bug: that path deletes the
+    /// victim's `embedding_metadata`, `embedding_fulltext_search` and
+    /// `embeddings` rows but leaves its `embedding_metadata_array` rows
+    /// behind (foreign keys are off, so nothing blocks it). Returns the
+    /// victim's `embeddings.id` so tests can assert rowid reuse.
+    async fn seed_collection_delete_orphan(
+        writer: &SqliteMetadataWriter,
+        seg_id: SegmentUuid,
+        victim: &str,
+    ) -> i64 {
+        let victim_row_id: i64 =
+            sqlx::query("SELECT id FROM embeddings WHERE segment_id = ? AND embedding_id = ?")
+                .bind(seg_id.to_string())
+                .bind(victim)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("victim row exists")
+                .get(0);
+        // Mirror sysdb's table-by-table cleanup — everything except the
+        // array table, which is exactly the pre-existing bug.
+        sqlx::query("DELETE FROM embedding_metadata WHERE id = ?")
+            .bind(victim_row_id)
+            .execute(writer.db.get_conn())
+            .await
+            .expect("delete scalar metadata");
+        sqlx::query("DELETE FROM embedding_fulltext_search WHERE rowid = ?")
+            .bind(victim_row_id)
+            .execute(writer.db.get_conn())
+            .await
+            .expect("delete fts row");
+        sqlx::query("DELETE FROM embeddings WHERE id = ?")
+            .bind(victim_row_id)
+            .execute(writer.db.get_conn())
+            .await
+            .expect("delete embeddings row");
+        victim_row_id
+    }
+
+    /// Regression guard (review follow-up, case A): orphaned
+    /// `embedding_metadata_array` rows are reachable — the sysdb
+    /// collection-delete path leaves them behind, foreign keys are off, and
+    /// SQLite reuses freed rowids. When a run contains a DIFFERENT record
+    /// whose key collides with an orphan's key, cleanup must stay limited
+    /// to the exact `(id, key)` pairs each record actually writes — the
+    /// per-record path retains the unrelated orphan, and so must the
+    /// batched path. (A cross-product over the run's key union would
+    /// wrongly delete it.)
+    #[tokio::test]
+    async fn test_add_run_orphan_cross_product_legacy_parity() {
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // Victim: an embeddings row carrying two stale array rows under
+        // key "tags".
+        let mut seed_meta = HashMap::new();
+        seed_meta.insert(
+            "tags".to_string(),
+            UpdateMetadataValue::StringArray(vec![
+                "ghost_val".to_string(),
+                "ghost_val2".to_string(),
+            ]),
+        );
+        let seed_logs = vec![add_log(0, "victim", Some(seed_meta), None)];
+        let mut tx = writer.begin().await.expect("begin seed tx");
+        writer
+            .apply_logs(
+                Chunk::new(seed_logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply seed");
+        tx.commit().await.expect("commit seed");
+        let victim_row_id = seed_collection_delete_orphan(&writer, seg_id, "victim").await;
+
+        // Fresh run: n1 (first insert — inherits the victim's rowid) writes
+        // key "a"; n2 writes key "tags". The orphan rows (victim rowid,
+        // "tags") belong to NEITHER record's own cleanup set.
+        let logs = vec![
+            add_log(
+                1,
+                "n1",
+                scalar_meta(&[("a", UpdateMetadataValue::Int(1))]),
+                None,
+            ),
+            add_log(
+                2,
+                "n2",
+                scalar_meta(&[("tags", UpdateMetadataValue::Int(9))]),
+                None,
+            ),
+        ];
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let n1_row_id: i64 =
+            sqlx::query("SELECT id FROM embeddings WHERE segment_id = ? AND embedding_id = 'n1'")
+                .bind(seg_id.to_string())
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("n1 row")
+                .get(0);
+        assert_eq!(
+            n1_row_id, victim_row_id,
+            "rowid must be reused for the orphan to be reachable"
+        );
+
+        // Legacy parity: the unrelated orphan rows must be retained.
+        let stale_rows: i64 =
+            sqlx::query("SELECT COUNT(*) FROM embedding_metadata_array WHERE id = ?")
+                .bind(n1_row_id)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("stale count")
+                .get(0);
+        assert_eq!(
+            stale_rows, 2,
+            "unrelated orphan array rows must be retained exactly as the \
+             per-record path leaves them"
+        );
+
+        // Reads must match what the per-record path produces: n1 shows its
+        // own scalar plus the phantom array; n2 shows its fresh scalar.
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        assert_eq!(result.result.records.len(), 2);
+        let n1 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "n1")
+            .expect("n1 present");
+        let md = n1.metadata.as_ref().expect("n1 metadata");
+        assert_eq!(md.get("a"), Some(&MetadataValue::Int(1)));
+        match md.get("tags") {
+            Some(MetadataValue::StringArray(arr)) => {
+                let mut sorted = arr.clone();
+                sorted.sort();
+                assert_eq!(
+                    sorted,
+                    vec!["ghost_val".to_string(), "ghost_val2".to_string()]
+                );
+            }
+            other => panic!("expected phantom StringArray for 'tags', got {:?}", other),
+        }
+        let n2 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "n2")
+            .expect("n2 present");
+        assert_eq!(
+            n2.metadata.as_ref().unwrap().get("tags"),
+            Some(&MetadataValue::Int(9))
+        );
+    }
+
+    /// Regression guard (review follow-up, case B): cleanup must never be
+    /// skipped, no matter how many distinct scalar keys a run carries. With
+    /// >=999 distinct keys, a stale orphan array row under a record's OWN
+    /// key must still be cleared so the fresh scalar wins in GET and the
+    /// filters stay consistent — exactly as the per-record path does. (A
+    /// batched implementation that skips cleanup at high key counts lets
+    /// the stale array rows shadow the fresh scalar in GET and contradict
+    /// the scalar-equality filter.)
+    #[tokio::test]
+    async fn test_add_run_many_distinct_keys_cleanup_exact() {
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // Victim with a stale array under key "tags" (two exploded rows).
+        let mut seed_meta = HashMap::new();
+        seed_meta.insert(
+            "tags".to_string(),
+            UpdateMetadataValue::StringArray(vec![
+                "ghost_val".to_string(),
+                "ghost_val2".to_string(),
+            ]),
+        );
+        let seed_logs = vec![add_log(0, "victim", Some(seed_meta), None)];
+        let mut tx = writer.begin().await.expect("begin seed tx");
+        writer
+            .apply_logs(
+                Chunk::new(seed_logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply seed");
+        tx.commit().await.expect("commit seed");
+        let victim_row_id = seed_collection_delete_orphan(&writer, seg_id, "victim").await;
+
+        // Run: 1000 consecutive Adds. m0 comes first (inherits the victim's
+        // rowid) and writes key "tags" as a fresh scalar; the 999 fillers
+        // carry 999 distinct keys, so the run holds 1000 distinct keys.
+        let mut logs = vec![add_log(
+            0,
+            "m0",
+            scalar_meta(&[("tags", UpdateMetadataValue::Str("fresh".to_string()))]),
+            None,
+        )];
+        for i in 0..999i64 {
+            logs.push(add_log(
+                i + 1,
+                &format!("filler{i:04}"),
+                scalar_meta(&[(format!("k{i:04}").as_str(), UpdateMetadataValue::Int(i))]),
+                None,
+            ));
+        }
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs");
+        tx.commit().await.expect("commit");
+
+        let m0_row_id: i64 =
+            sqlx::query("SELECT id FROM embeddings WHERE segment_id = ? AND embedding_id = 'm0'")
+                .bind(seg_id.to_string())
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("m0 row")
+                .get(0);
+        assert_eq!(
+            m0_row_id, victim_row_id,
+            "rowid must be reused for the orphan to be reachable"
+        );
+
+        // The same-record stale array rows must be gone.
+        let stale_rows: i64 =
+            sqlx::query("SELECT COUNT(*) FROM embedding_metadata_array WHERE id = ?")
+                .bind(m0_row_id)
+                .fetch_one(writer.db.get_conn())
+                .await
+                .expect("stale count")
+                .get(0);
+        assert_eq!(
+            stale_rows, 0,
+            "stale array rows must be cleaned up regardless of distinct key count"
+        );
+        let fresh_scalar_rows: i64 = sqlx::query(
+            "SELECT COUNT(*) FROM embedding_metadata \
+             WHERE id = ? AND key = 'tags' AND string_value = 'fresh'",
+        )
+        .bind(m0_row_id)
+        .fetch_one(writer.db.get_conn())
+        .await
+        .expect("fresh scalar count")
+        .get(0);
+        assert_eq!(fresh_scalar_rows, 1, "fresh scalar row must be present");
+
+        let reader = SqliteMetadataReader {
+            db: writer.db.clone(),
+        };
+
+        // GET returns the fresh scalar (no stale array shadowing it).
+        let plan = make_get_plan(&cas, None);
+        let result = reader.get(plan).await.expect("get");
+        let m0 = result
+            .result
+            .records
+            .iter()
+            .find(|r| r.id == "m0")
+            .expect("m0 present");
+        assert_eq!(
+            m0.metadata.as_ref().expect("m0 metadata").get("tags"),
+            Some(&MetadataValue::Str("fresh".to_string()))
+        );
+
+        // Filter consistency: scalar equality matches m0 and the filtered
+        // projection shows the fresh scalar.
+        let eq_fresh = Where::Metadata(MetadataExpression {
+            key: "tags".to_string(),
+            comparison: MetadataComparison::Primitive(
+                PrimitiveOperator::Equal,
+                MetadataValue::Str("fresh".to_string()),
+            ),
+        });
+        let plan = make_get_plan(&cas, Some(eq_fresh));
+        let result = reader.get(plan).await.expect("filtered get");
+        assert_eq!(result.result.records.len(), 1);
+        assert_eq!(result.result.records[0].id, "m0");
+        assert_eq!(
+            result.result.records[0]
+                .metadata
+                .as_ref()
+                .expect("metadata")
+                .get("tags"),
+            Some(&MetadataValue::Str("fresh".to_string()))
+        );
+
+        // The stale ghost value must not match anything.
+        let contains_ghost = Where::Metadata(MetadataExpression {
+            key: "tags".to_string(),
+            comparison: MetadataComparison::ArrayContains(
+                ContainsOperator::Contains,
+                MetadataValue::Str("ghost_val".to_string()),
+            ),
+        });
+        let plan = make_get_plan(&cas, Some(contains_ghost));
+        let result = reader.get(plan).await.expect("contains get");
+        assert_eq!(
+            result.result.records.len(),
+            0,
+            "stale ghost values must not match after the fresh scalar write"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Perf evidence for #7895 (issue methodology: 2500-record add batches,
+    // 4 scalar metadata keys + document, sequential batches on one DB).
+    // Statement counts come from sqlx's per-statement tracing events (real
+    // database instrumentation); wall time measures `apply_logs` only.
+    // ─────────────────────────────────────────────────────────────────────
+
+    struct QueryCounts {
+        insert: AtomicU64,
+        update: AtomicU64,
+        delete: AtomicU64,
+        select: AtomicU64,
+        other: AtomicU64,
+        captured_events: AtomicU64,
+    }
+
+    impl QueryCounts {
+        fn new() -> Self {
+            Self {
+                insert: AtomicU64::new(0),
+                update: AtomicU64::new(0),
+                delete: AtomicU64::new(0),
+                select: AtomicU64::new(0),
+                other: AtomicU64::new(0),
+                captured_events: AtomicU64::new(0),
+            }
+        }
+    }
+
+    static QUERY_COUNTS: OnceLock<QueryCounts> = OnceLock::new();
+
+    static DELETE_STATEMENT_SAMPLE: OnceLock<std::sync::Mutex<Option<String>>> = OnceLock::new();
+
+    /// Gates statement counting. Counting is enabled only for the dedicated
+    /// counting phase and MUST be disabled during the timed phase so the
+    /// instrumentation cannot bias the measurement.
+    ///
+    /// The gate is consulted dynamically: the subscriber overrides
+    /// `register_callsite` to return `Interest::sometimes()`. Without that
+    /// override, tracing's default registers each SQL callsite once —
+    /// calling `enabled()` a single time and caching `Interest::always()` /
+    /// `never()` — which would freeze whatever the gate happened to be at
+    /// first use. With `sometimes()`, sqlx's per-statement
+    /// `tracing::enabled!` check consults `enabled()` on every event, so a
+    /// disabled gate costs only the callsite interest check.
+    static COUNTING_ENABLED: AtomicBool = AtomicBool::new(false);
+
+    /// Counts SQL statements issued by sqlx from its per-statement tracing
+    /// events (target "sqlx::query"; the summary field carries the leading
+    /// SQL verb).
+    struct StatementCountingSubscriber;
+
+    impl tracing::Subscriber for StatementCountingSubscriber {
+        // Dynamic gating: report `sometimes` interest so `enabled()` is
+        // consulted per event instead of being cached at callsite
+        // registration (see COUNTING_ENABLED).
+        fn register_callsite(
+            &self,
+            _meta: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::sometimes()
+        }
+
+        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+            COUNTING_ENABLED.load(Ordering::Relaxed) && meta.target().starts_with("sqlx")
+        }
+
+        fn new_span(&self, _attrs: &tracing::span::Attributes<'_>) -> tracing::Id {
+            tracing::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::Id, _follows: &tracing::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct SummaryVisitor {
+                summary: Option<String>,
+                statement: Option<String>,
+            }
+
+            impl tracing::field::Visit for SummaryVisitor {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "summary" {
+                        self.summary = Some(format!("{value:?}"));
+                    } else if field.name() == "db.statement" {
+                        self.statement = Some(format!("{value:?}"));
+                    }
+                }
+            }
+
+            let counts = QUERY_COUNTS.get_or_init(QueryCounts::new);
+            let mut visitor = SummaryVisitor {
+                summary: None,
+                statement: None,
+            };
+            event.record(&mut visitor);
+            counts.captured_events.fetch_add(1, Ordering::Relaxed);
+            let verb = visitor
+                .summary
+                .unwrap_or_default()
+                .trim_matches('"')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            if verb == "DELETE" {
+                let sample_cell =
+                    DELETE_STATEMENT_SAMPLE.get_or_init(|| std::sync::Mutex::new(None));
+                if let Ok(mut sample) = sample_cell.lock() {
+                    if sample.is_none() {
+                        *sample = visitor.statement.take();
+                    }
+                }
+            }
+            let bucket = match verb.as_str() {
+                "INSERT" => &counts.insert,
+                "UPDATE" => &counts.update,
+                "DELETE" => &counts.delete,
+                "SELECT" => &counts.select,
+                _ => &counts.other,
+            };
+            bucket.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn enter(&self, _span: &tracing::Id) {}
+        fn exit(&self, _span: &tracing::Id) {}
+    }
+
+    fn make_add_batch(batch_index: i64, record_count: usize) -> Vec<LogRecord> {
+        (0..record_count)
+            .map(|i| LogRecord {
+                log_offset: batch_index * 10_000_000 + i as i64,
+                record: OperationRecord {
+                    id: format!("b{batch_index}_id{i:06}"),
+                    embedding: Some(vec![0.5f32; 128]),
+                    encoding: None,
+                    metadata: scalar_meta(&[
+                        ("int_key", UpdateMetadataValue::Int(i as i64)),
+                        ("float_key", UpdateMetadataValue::Float(i as f64 * 0.5)),
+                        (
+                            "str_key",
+                            UpdateMetadataValue::Str(format!("string value {i}")),
+                        ),
+                        ("bool_key", UpdateMetadataValue::Bool(i % 2 == 0)),
+                    ]),
+                    document: Some(format!(
+                        "This is the document body for record {i} in batch \
+                             {batch_index}, padded with some text so trigram \
+                             tokenization sees realistic content."
+                    )),
+                    operation: Operation::Add,
+                },
+            })
+            .collect()
+    }
+
+    #[ignore = "perf harness for #7895 (path must be fully qualified for --exact): \
+                cargo test -p chroma-segment --lib \
+                sqlite_metadata::tests::bench_apply_logs_add_batch -- \
+                --ignored --exact --nocapture"]
+    #[tokio::test]
+    async fn bench_apply_logs_add_batch() {
+        const RECORD_COUNT: usize = 2500;
+        const TIMED_BATCHES: usize = 7;
+
+        // Statement counting must not race with other tests: this bench is
+        // meant to be invoked in isolation (see the #[ignore] hint).
+        let counts = QUERY_COUNTS.get_or_init(QueryCounts::new);
+        let _ = tracing::subscriber::set_global_default(StatementCountingSubscriber);
+
+        let writer = SqliteMetadataWriter {
+            db: get_new_sqlite_db().await,
+        };
+        let cas = CollectionAndSegments::test(3);
+        let seg_id = cas.metadata_segment.id;
+
+        // ── Phase 1: statement counts for one 2500-record add batch
+        // (counting ENABLED) ──
+        let snapshot = || {
+            (
+                counts.insert.load(Ordering::Relaxed),
+                counts.update.load(Ordering::Relaxed),
+                counts.delete.load(Ordering::Relaxed),
+                counts.select.load(Ordering::Relaxed),
+                counts.other.load(Ordering::Relaxed),
+                counts.captured_events.load(Ordering::Relaxed),
+            )
+        };
+        COUNTING_ENABLED.store(true, Ordering::Relaxed);
+        let logs = make_add_batch(0, RECORD_COUNT);
+        let before = snapshot();
+        let mut tx = writer.begin().await.expect("begin tx");
+        writer
+            .apply_logs(
+                Chunk::new(logs.into()),
+                seg_id,
+                cas.collection.schema.clone(),
+                &mut *tx,
+            )
+            .await
+            .expect("apply logs (counted batch)");
+        tx.commit().await.expect("commit");
+        let after = snapshot();
+        // Counting is off for everything that follows.
+        COUNTING_ENABLED.store(false, Ordering::Relaxed);
+        let total_counted = after.5 - before.5;
+        println!(
+            "[bench] 2500-record add batch statement counts (sqlx tracing): \
+             INSERT={} UPDATE={} DELETE={} SELECT={} OTHER={} TOTAL={}",
+            after.0 - before.0,
+            after.1 - before.1,
+            after.2 - before.2,
+            after.3 - before.3,
+            after.4 - before.4,
+            total_counted
+        );
+        assert!(
+            total_counted > 0,
+            "statement counting captured 0 events - instrumentation failed; \
+             refusing to report timing without verified counting"
+        );
+        if let Some(sample) = DELETE_STATEMENT_SAMPLE
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap()
+            .as_ref()
+        {
+            println!("[bench] sample DELETE statement: {sample}");
+        }
+
+        // ── Phase 2: wall time of apply_logs over sequential batches,
+        // with counting DISABLED so the instrumentation cannot bias the
+        // measurement ──
+        let disabled_snapshot = snapshot();
+        let mut elapsed_ms: Vec<f64> = Vec::with_capacity(TIMED_BATCHES);
+        for batch in 1..=TIMED_BATCHES {
+            let logs = make_add_batch(batch as i64, RECORD_COUNT);
+            let mut tx = writer.begin().await.expect("begin tx");
+            let start = Instant::now();
+            writer
+                .apply_logs(
+                    Chunk::new(logs.into()),
+                    seg_id,
+                    cas.collection.schema.clone(),
+                    &mut *tx,
+                )
+                .await
+                .expect("apply logs (timed batch)");
+            elapsed_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            tx.commit().await.expect("commit");
+        }
+
+        // The timed phase must not have captured any statement events.
+        assert_eq!(
+            snapshot(),
+            disabled_snapshot,
+            "statement counting was active during the timed phase; \
+             the timing measurement is biased"
+        );
+
+        // Sanity: every record from every batch landed in `embeddings`.
+        let total_rows: i64 = sqlx::query("SELECT COUNT(*) FROM embeddings")
+            .fetch_one(writer.db.get_conn())
+            .await
+            .expect("count rows")
+            .get(0);
+        assert_eq!(
+            total_rows,
+            (RECORD_COUNT * (TIMED_BATCHES + 1)) as i64,
+            "all records from all batches must be inserted"
+        );
+
+        let mut sorted = elapsed_ms.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // Drop the first batch as warmup; median over the rest.
+        let tail = &sorted[1..];
+        let median = tail[tail.len() / 2];
+        for (i, ms) in elapsed_ms.iter().enumerate() {
+            println!("[bench] apply_logs batch {}: {:.1} ms", i + 1, ms);
+        }
+        println!(
+            "[bench] apply_logs 2500-record add batch: median of last {} = {:.1} ms \
+             (min {:.1}, max {:.1})",
+            tail.len(),
+            median,
+            sorted[0],
+            sorted[sorted.len() - 1]
+        );
     }
 }

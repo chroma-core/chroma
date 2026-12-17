@@ -1,11 +1,20 @@
 use crate::table::{EmbeddingMetadataArray, MetadataTable};
 use chroma_error::{ChromaError, WrappedSqlxError};
 use chroma_types::{CollectionUuid, Metadata, MetadataValue, UpdateMetadata};
-use sea_query::{Expr, Iden, InsertStatement, OnConflict, SimpleExpr, SqliteQueryBuilder};
-use sea_query::{Nullable, Query};
+use sea_query::Nullable;
+use sea_query::{Expr, Iden, InsertStatement, OnConflict, Query, SimpleExpr, SqliteQueryBuilder};
 use sea_query_binder::SqlxBinder;
 use std::collections::HashMap;
 use thiserror::Error;
+
+/// Conservative bound-parameter limit for multi-row statements. SQLite's
+/// `SQLITE_MAX_VARIABLE_NUMBER` default was 999 before 3.32 and is 32766
+/// since; 999 keeps statement construction safe across every SQLite build
+/// this code may run against (including SQLites linked by other consumers
+/// of the same database file). It mirrors the batch-size model already used
+/// by `push_logs` in chroma-log. Multi-row statements must be chunked so
+/// the number of bound parameters per statement never exceeds this.
+pub const SQLITE_BIND_LIMIT: usize = 999;
 
 #[derive(Debug, Error)]
 pub enum MetadataError {
@@ -20,6 +29,48 @@ impl ChromaError for MetadataError {
         match self {
             MetadataError::QueryError(_) => chroma_error::ErrorCodes::Internal,
             MetadataError::SqlxError(e) => e.code(),
+        }
+    }
+}
+
+/// The four value columns (`str_value`, `int_value`, `float_value`,
+/// `bool_value`) bound for a single scalar `MetadataValue`.
+fn metadata_value_columns(value: &MetadataValue) -> [SimpleExpr; 4] {
+    match value {
+        MetadataValue::Bool(b) => [
+            String::null().into(),
+            i32::null().into(),
+            f32::null().into(),
+            (*b).into(),
+        ],
+        MetadataValue::Int(i) => [
+            String::null().into(),
+            (*i).into(),
+            f32::null().into(),
+            bool::null().into(),
+        ],
+        MetadataValue::Float(f) => [
+            String::null().into(),
+            i32::null().into(),
+            (*f).into(),
+            bool::null().into(),
+        ],
+        MetadataValue::Str(s) => [
+            s.clone().into(),
+            i32::null().into(),
+            f32::null().into(),
+            bool::null().into(),
+        ],
+        MetadataValue::SparseVector(_) => {
+            todo!("Sparse vector is not yet supported for local")
+        }
+        // Array types are routed to the separate embedding_metadata_array
+        // table and should never appear here.
+        MetadataValue::BoolArray(_)
+        | MetadataValue::IntArray(_)
+        | MetadataValue::FloatArray(_)
+        | MetadataValue::StringArray(_) => {
+            unreachable!("Array metadata values are written to embedding_metadata_array")
         }
     }
 }
@@ -52,53 +103,66 @@ fn construct_upsert_metadata_stmt<
                 .to_owned(),
         );
     for (key, val) in metadata {
-        stmt.values(match val {
-            MetadataValue::Bool(b) => [
-                id.clone().into(),
-                key.into(),
-                String::null().into(),
-                i32::null().into(),
-                f32::null().into(),
-                b.into(),
-            ],
-            MetadataValue::Int(i) => [
-                id.clone().into(),
-                key.into(),
-                String::null().into(),
-                i.into(),
-                f32::null().into(),
-                bool::null().into(),
-            ],
-            MetadataValue::Float(f) => [
-                id.clone().into(),
-                key.into(),
-                String::null().into(),
-                i32::null().into(),
-                f.into(),
-                bool::null().into(),
-            ],
-            MetadataValue::Str(s) => [
-                id.clone().into(),
-                key.into(),
-                s.into(),
-                i32::null().into(),
-                f32::null().into(),
-                bool::null().into(),
-            ],
-            MetadataValue::SparseVector(_) => {
-                todo!("Sparse vector is not yet supported for local")
-            }
-            // Array types are routed to the separate embedding_metadata_array
-            // table and should never appear here.
-            MetadataValue::BoolArray(_)
-            | MetadataValue::IntArray(_)
-            | MetadataValue::FloatArray(_)
-            | MetadataValue::StringArray(_) => {
-                unreachable!("Array metadata values are written to embedding_metadata_array")
-            }
-        })?;
+        let mut row: Vec<SimpleExpr> = vec![id.clone().into(), key.into()];
+        row.extend(metadata_value_columns(&val));
+        stmt.values(row)?;
     }
     Ok(stmt)
+}
+
+/// Upsert scalar metadata rows belonging to many records in one multi-row
+/// statement per chunk, chunked by `SQLITE_BIND_LIMIT`.
+///
+/// Equivalent to calling `update_metadata` once per row with no keys set to
+/// `None`: the `ON CONFLICT (id, key) DO UPDATE` clause replaces any
+/// existing row for the same `(id, key)` pair, and every row must carry a
+/// scalar `MetadataValue` (no `None` deletes, no arrays).
+pub async fn update_metadata_rows<Table, C>(
+    conn: &mut C,
+    rows: Vec<(u32, String, MetadataValue)>,
+) -> Result<(), MetadataError>
+where
+    Table: MetadataTable + Iden + 'static,
+    for<'connection> &'connection mut C: sqlx::Executor<'connection, Database = sqlx::Sqlite>,
+{
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // Six bound parameters per row: id, key, str, int, float, bool.
+    let chunk_size = (SQLITE_BIND_LIMIT / 6).max(1);
+    for chunk in rows.chunks(chunk_size) {
+        let mut stmt = Query::insert();
+        stmt.into_table(Table::table_name())
+            .columns([
+                Table::id_column(),
+                Table::key_column(),
+                Table::str_value_column(),
+                Table::int_value_column(),
+                Table::float_value_column(),
+                Table::bool_value_column(),
+            ])
+            .on_conflict(
+                OnConflict::columns([Table::id_column(), Table::key_column()])
+                    .update_columns([
+                        Table::str_value_column(),
+                        Table::int_value_column(),
+                        Table::float_value_column(),
+                        Table::bool_value_column(),
+                    ])
+                    .to_owned(),
+            );
+        for (id, key, value) in chunk {
+            let mut row: Vec<SimpleExpr> = vec![(*id).into(), key.clone().into()];
+            row.extend(metadata_value_columns(value));
+            stmt.values(row)?;
+        }
+        let (sql, values) = stmt.build_sqlx(SqliteQueryBuilder);
+        sqlx::query_with(&sql, values)
+            .execute(&mut *conn)
+            .await
+            .map_err(WrappedSqlxError)?;
+    }
+    Ok(())
 }
 
 pub async fn update_metadata<
