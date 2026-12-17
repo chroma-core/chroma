@@ -103,3 +103,20 @@ def test_embedding_function_results_format_when_response_is_invalid() -> None:
         from chromadb.api.types import normalize_embeddings
 
         normalize_embeddings(result)
+
+
+@pytest.mark.parametrize(
+    "invalid_embeddings",
+    [
+        [[]],
+        [[], [1.0, 2.0]],
+        [[1.0, 2.0], []],
+    ],
+)
+def test_normalize_embeddings_empty_inner_list_raises_value_error(
+    invalid_embeddings: Any,
+) -> None:
+    from chromadb.api.types import normalize_embeddings
+
+    with pytest.raises(ValueError, match="Expected embeddings"):
+        normalize_embeddings(invalid_embeddings)

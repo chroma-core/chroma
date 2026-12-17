@@ -243,8 +243,12 @@ def normalize_embeddings(
         elif isinstance(target[0], np.ndarray):
             return cast(Embeddings, target)
         elif isinstance(target[0], list):
-            if isinstance(target[0][0], (int, float)) and not isinstance(
-                target[0][0], bool
+            if all(
+                isinstance(row, list)
+                and len(row) > 0
+                and isinstance(row[0], (int, float))
+                and not isinstance(row[0], bool)
+                for row in target
             ):
                 return [np.array(row, dtype=np.float32) for row in target]
 
