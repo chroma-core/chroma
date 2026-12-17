@@ -1,5 +1,6 @@
 import os
 import tempfile
+from pathlib import Path
 from typing import Dict, Any
 
 import numpy as np
@@ -13,6 +14,25 @@ from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2, EmbeddingFuncti
 
 class TestONNXMiniLM_L6_V2:
     """Test suite for ONNXMiniLM_L6_V2 embedding function."""
+
+    def test_tokenizer_padding_and_truncation(self, tmp_path: Path) -> None:
+        from tokenizers import Tokenizer, models, pre_tokenizers
+
+        ef = ONNXMiniLM_L6_V2()
+        ef.DOWNLOAD_PATH = tmp_path
+        model_dir = tmp_path / ef.EXTRACTED_FOLDER_NAME
+        model_dir.mkdir()
+        vocab = {"[PAD]": 0, "[UNK]": 1, "hello": 2}
+        tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+        tokenizer.save(str(model_dir / "tokenizer.json"))
+
+        short = ef.tokenizer.encode("hello")
+        assert short.ids == [2] + [0] * 255
+        assert short.attention_mask == [1] + [0] * 255
+        long = ef.tokenizer.encode("hello " * 300)
+        assert long.ids == [2] * 256
+        assert long.attention_mask == [1] * 256
 
     def test_initialization(self) -> None:
         """Test that the embedding function initializes correctly."""
