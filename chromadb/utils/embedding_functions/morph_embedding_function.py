@@ -1,5 +1,6 @@
 from chromadb.api.types import Embeddings, Documents, EmbeddingFunction, Space
 from typing import List, Dict, Any, Optional
+import base64
 import os
 import numpy as np
 from chromadb.utils.embedding_functions.schemas import validate_config_schema
@@ -85,7 +86,12 @@ class MorphEmbeddingFunction(EmbeddingFunction[Documents]):
         response = self.client.embeddings.create(**embedding_params)
 
         # Extract embeddings from response
-        return [np.array(data.embedding, dtype=np.float32) for data in response.data]
+        return [
+            np.frombuffer(base64.b64decode(data.embedding), dtype=np.float32).copy()
+            if self.encoding_format == "base64" and isinstance(data.embedding, str)
+            else np.array(data.embedding, dtype=np.float32)
+            for data in response.data
+        ]
 
     @staticmethod
     def name() -> str:
@@ -113,7 +119,9 @@ class MorphEmbeddingFunction(EmbeddingFunction[Documents]):
         return MorphEmbeddingFunction(
             api_key_env_var=api_key_env_var,
             model_name=model_name,
-            api_base=api_base if api_base is not None else "https://api.morphllm.com/v1",
+            api_base=api_base
+            if api_base is not None
+            else "https://api.morphllm.com/v1",
             encoding_format=encoding_format if encoding_format is not None else "float",
         )
 
