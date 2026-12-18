@@ -132,8 +132,11 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         # Get embeddings
         response = self.client.embeddings.create(**embedding_params)
 
-        # Extract embeddings from response
-        return [np.array(data.embedding, dtype=np.float32) for data in response.data]
+        # Match each vector to its input even if a provider reorders the batch.
+        data = response.data
+        if all(isinstance(getattr(item, "index", None), int) for item in data):
+            data = sorted(data, key=lambda item: item.index)
+        return [np.array(item.embedding, dtype=np.float32) for item in data]
 
     @staticmethod
     def name() -> str:
