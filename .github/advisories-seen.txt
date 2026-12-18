@@ -5,6 +5,8 @@ CVE-2023-49092
 CVE-2024-3772
 CVE-2024-45848
 CVE-2025-67221
+CVE-2026-111182 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
+CVE-2026-111189 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
 CVE-2026-111943
 CVE-2026-111959
 CVE-2026-114603
@@ -14,6 +16,7 @@ CVE-2026-115907
 CVE-2026-115908
 CVE-2026-115909
 CVE-2026-119375
+CVE-2026-120506 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
 CVE-2026-125651 # parquet 55.2.0: only when writing encrypted Parquet; built without the encryption feature (`cargo tree --locked -i parquet --workspace --target all -e features`); inherited from Chroma, same version
 CVE-2026-126360 # opentelemetry-api: fixed in 1.45.2, which needs Python 3.10; Python 3.9 has no fixed version
 CVE-2026-18140
@@ -47,6 +50,7 @@ GHSA-82j2-j2ch-gfr8
 GHSA-8ffr-xgwf-xj56
 GHSA-8hxf-qr8p-62x4
 GHSA-8m2j-rv5j-c94f # parquet 55.2.0: only when writing encrypted Parquet; built without the encryption feature (`cargo tree --locked -i parquet --workspace --target all -e features`); inherited from Chroma, same version
+GHSA-8w9h-qcf8-jg86 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
 GHSA-965h-392x-2mh5
 GHSA-9g45-5xwm-f3wc
 GHSA-9hj8-73fh-9963
@@ -73,9 +77,11 @@ GHSA-rhfx-m35p-ff5j
 GHSA-vv5m-jxxh-4627
 GHSA-w44r-93j7-qv28
 GHSA-w9wp-h8wv-79jx
+GHSA-x24x-6cph-g679 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
 GHSA-xcq7-p3pf-p88h
 GHSA-xgp8-3hg3-c2mh
 GHSA-xph7-9rjv-w5fr
+GHSA-xx49-6mph-j9xm # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
 GO-2026-6809
 PYSEC-2026-107
 PYSEC-2026-1812
@@ -83,6 +89,9 @@ PYSEC-2026-311
 PYSEC-2026-3813
 PYSEC-2026-3814
 PYSEC-2026-3815
+PYSEC-2026-4403 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
+PYSEC-2026-4405 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
+PYSEC-2026-4406 # orjson 3.11.5 and 3.11.6 to 3.13.0: affected through 3.13.0, the latest release, and no release fixes it yet (3.11.5 is also the last with Python 3.9 wheels); to raise the minimum when a fixed release is out; Chroma declares orjson>=3.9.12 and is affected too
 RUSTSEC-2023-0071
 RUSTSEC-2024-0384
 RUSTSEC-2024-0388
@@ -130,3 +139,4 @@ RUSTSEC-2026-0542 # humantime 2.3.0: unmaintained; inherited from Chroma, same v
 RUSTSEC-2026-0543 # chrono 0.4.44: unmaintained; inherited from Chroma, same version; look again if Chroma replaces it
 RUSTSEC-2026-0595 # parquet 55.2.0: only when writing encrypted Parquet; built without the encryption feature (`cargo tree --locked -i parquet --workspace --target all -e features`); inherited from Chroma, same version
 RUSTSEC-2026-0600 # kube-client 0.87.2: only with the openssl-tls feature; built with rustls-tls only (`cargo tree --locked -i kube-client --workspace --target all -e features`); inherited from Chroma, same version
+RUSTSEC-2026-0670 # ordered_hash_map 0.4.0: only through OrderedHashMap::into_iter, into_keys and into_values; foyer-storage 0.17.4 calls only with_capacity, len, get, insert, pop_front, remove and clear, in its small engine (src/small/set_cache.rs), and VecturaDB builds only Engine::Large (rust/cache/src/foyer.rs); fixed in 0.6.2; foyer-storage 0.19.0 and later no longer depend on ordered_hash_map; inherited from Chroma, same version
