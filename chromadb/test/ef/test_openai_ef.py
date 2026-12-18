@@ -1,10 +1,30 @@
 import os
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from chromadb.utils.embedding_functions.openai_embedding_function import (
     OpenAIEmbeddingFunction,
 )
+
+
+@pytest.mark.parametrize("indices", [(1, 0), (None, None)])
+def test_embedding_order(indices: tuple) -> None:
+    pytest.importorskip("openai")
+    with patch("openai.OpenAI") as client:
+        client.return_value.embeddings.create.return_value.data = [
+            SimpleNamespace(index=indices[0], embedding=[0.0, 1.0]),
+            SimpleNamespace(index=indices[1], embedding=[1.0, 0.0]),
+        ]
+        ef = OpenAIEmbeddingFunction(api_key="test")
+        embeddings = ef(["first", "second"])
+
+    expected = [[1.0, 0.0], [0.0, 1.0]]
+    if indices[0] is None:
+        expected.reverse()
+    np.testing.assert_array_equal(embeddings, expected)
 
 
 def test_with_embedding_dimensions() -> None:
