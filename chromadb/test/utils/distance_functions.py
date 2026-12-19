@@ -1,5 +1,8 @@
-from chromadb.utils.distance_functions import cosine
+import math
+
 import numpy as np
+
+from chromadb.utils.distance_functions import cosine
 
 
 def test_cosine_zero() -> None:
@@ -24,3 +27,11 @@ def test_cosine_tiny_nonzero_vector() -> None:
     orthogonal = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
     distances = [cosine(v, query) for v in (exact, almost_orthogonal, orthogonal)]
     assert distances == sorted(distances)
+
+
+def test_cosine_nan_vector_is_not_a_perfect_match() -> None:
+    # A NaN component (e.g. from a failed embedding) must not clamp to 0.0
+    # and outrank finite vectors.
+    query = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    nan_vector = np.array([np.nan, 1.0, 0.0, 0.0], dtype=np.float32)
+    assert math.isnan(cosine(nan_vector, query))

@@ -28,7 +28,9 @@ def cosine(x: Vector, y: Vector) -> float:
     distance = 1.0 - np.dot(x64, y64) / (norm_x * norm_y)
     # Clamp rounding noise (e.g. -1e-16 for identical vectors) to the
     # valid cosine distance range.
-    return cast(float, float(min(2.0, max(0.0, distance))))
+    # Keep `distance` first in both calls: max(0.0, nan) is 0.0, which would
+    # rank a NaN embedding as a perfect match; max(nan, 0.0) stays nan.
+    return cast(float, float(min(max(distance, 0.0), 2.0)))
 
 
 def ip(x: Vector, y: Vector) -> float:
