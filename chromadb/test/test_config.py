@@ -232,3 +232,26 @@ def test_local_ignores_extra_settings_param() -> None:
     # but it should error if the extra param is accessed
     with pytest.raises(AttributeError):
         _ = settings.extra_param
+
+
+def test_repr_hides_secrets() -> None:
+    settings = Settings(
+        chroma_client_auth_credentials="client-secret",
+        chroma_server_authn_credentials="server-secret",
+        chroma_server_headers={"X-Api-Key": "header-secret"},
+        chroma_otel_collection_headers={"x-honeycomb-team": "otel-secret"},
+        chroma_server_host="example.com",
+    )
+    for text in (repr(settings), str(settings)):
+        assert "client-secret" not in text
+        assert "server-secret" not in text
+        assert "header-secret" not in text
+        assert "otel-secret" not in text
+        assert "example.com" in text
+    # The values themselves are unchanged.
+    assert settings.chroma_client_auth_credentials == "client-secret"
+    assert settings.chroma_server_authn_credentials == "server-secret"
+    assert settings.chroma_server_headers == {"X-Api-Key": "header-secret"}
+    assert settings.chroma_otel_collection_headers == {
+        "x-honeycomb-team": "otel-secret"
+    }

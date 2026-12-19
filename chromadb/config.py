@@ -12,7 +12,7 @@ from overrides import override
 from typing_extensions import Literal
 import platform
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 # The thin client will have a flag to control which implementations to use
@@ -139,7 +139,9 @@ class Settings(BaseSettings):  # type: ignore
     topic_namespace: str = "default"
 
     chroma_server_host: Optional[str] = None
-    chroma_server_headers: Optional[Dict[str, str]] = None
+    # Fields that can carry secrets are left out of repr() so that printing
+    # or logging a Settings object does not reveal them.
+    chroma_server_headers: Optional[Dict[str, str]] = Field(default=None, repr=False)
     chroma_server_http_port: Optional[int] = None
     chroma_server_ssl_enabled: Optional[bool] = False
 
@@ -179,7 +181,7 @@ class Settings(BaseSettings):  # type: ignore
     chroma_client_auth_provider: Optional[str] = None
     # If needed by the provider (e.g. BasicAuthClientProvider),
     # the credentials to use.
-    chroma_client_auth_credentials: Optional[str] = None
+    chroma_client_auth_credentials: Optional[str] = Field(default=None, repr=False)
 
     # ================
     # Server auth{n,z}
@@ -204,7 +206,7 @@ class Settings(BaseSettings):  # type: ignore
 
     chroma_server_authn_provider: Optional[str] = None
     # Only one of the below may be specified.
-    chroma_server_authn_credentials: Optional[str] = None
+    chroma_server_authn_credentials: Optional[str] = Field(default=None, repr=False)
     chroma_server_authn_credentials_file: Optional[str] = None
 
     # ============
@@ -228,7 +230,7 @@ class Settings(BaseSettings):  # type: ignore
 
     chroma_otel_collection_endpoint: Optional[str] = ""
     chroma_otel_service_name: Optional[str] = "chromadb"
-    chroma_otel_collection_headers: Dict[str, str] = {}
+    chroma_otel_collection_headers: Dict[str, str] = Field(default={}, repr=False)
     chroma_otel_granularity: Optional[str] = None
 
     # ==========
