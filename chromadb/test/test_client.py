@@ -1,5 +1,6 @@
 import asyncio
-import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from typing import Any, Awaitable, Callable, Generator, cast, Dict, Tuple
@@ -395,18 +396,31 @@ def test_a_persistent_client_saves_its_index_at_every_sync_threshold_by_default(
             )
 
         database = os.path.join(tmpdir, "chroma.sqlite3")
+        # The position is read in a process of its own. The client writes with the SQLite of its Rust bindings, and
+        # the POSIX locks on the file belong to the process: a connection of the sqlite3 module in this process does
+        # not see them, takes the journal of a write in progress for one left by a crash, and as a read-only connection
+        # fails with SQLITE_READONLY_ROLLBACK ("attempt to write a readonly database").
+        read_position = (
+            "import sqlite3, sys\n"
+            "connection = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True, timeout=5)\n"
+            "row = connection.execute(\n"
+            "    'SELECT CAST(m.seq_id AS INTEGER) FROM max_seq_id m JOIN segments s ON s.id = m.segment_id '\n"
+            "    \"WHERE s.scope = 'VECTOR' AND s.collection = ?\",\n"
+            "    (sys.argv[2],),\n"
+            ").fetchone()\n"
+            "connection.close()\n"
+            "print(row[0] if row else 0)\n"
+        )
 
         def saved() -> int:
-            connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5)
-            try:
-                row = connection.execute(
-                    "SELECT CAST(m.seq_id AS INTEGER) FROM max_seq_id m JOIN segments s ON s.id = m.segment_id "
-                    "WHERE s.scope = 'VECTOR' AND s.collection = ?",
-                    (str(collection.id),),
-                ).fetchone()
-                return row[0] if row else 0
-            finally:
-                connection.close()
+            done = subprocess.run(
+                [sys.executable, "-c", read_position, database, str(collection.id)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert done.returncode == 0, done.stderr
+            return int(done.stdout)
 
         deadline = time.time() + 10
         while saved() < 6 and time.time() < deadline:

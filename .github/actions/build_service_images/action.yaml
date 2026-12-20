@@ -61,7 +61,7 @@ runs:
   using: "composite"
   steps:
     - name: Setup Blacksmith Docker cache
-      uses: useblacksmith/setup-docker-builder@06dd9c83a5d541274d2e3ac67625560979275267 # v2.3.0
+      uses: useblacksmith/setup-docker-builder@v1
 
     - name: Resolve commit SHA
       shell: bash
@@ -79,7 +79,7 @@ runs:
 
     - name: Configure AWS Credentials
       if: inputs.PUSH == 'true'
-      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      uses: aws-actions/configure-aws-credentials@v3
       with:
         role-to-assume: ${{ inputs.AWS_ECR_OIDC_ARN }}
         aws-region: ${{ inputs.AWS_REGION }}
@@ -87,12 +87,12 @@ runs:
     - name: Login to Amazon ECR
       if: inputs.PUSH == 'true'
       id: login-ecr
-      uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+      uses: aws-actions/amazon-ecr-login@v2
 
     - name: Authenticate to Google Cloud
       if: inputs.PUSH == 'true'
       id: auth-gcp
-      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      uses: google-github-actions/auth@v2
       with:
         workload_identity_provider: ${{ inputs.GCP_WORKLOAD_IDENTITY_PROVIDER }}
         service_account: ${{ inputs.GCP_GITHUB_ACTIONS_SERVICE_ACCOUNT_EMAIL }}
@@ -106,7 +106,7 @@ runs:
 
     - name: Login to DockerHub
       if: inputs.PUSH == 'true'
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      uses: docker/login-action@v3
       with:
         username: ${{ inputs.DOCKERHUB_USERNAME }}
         password: ${{ inputs.DOCKERHUB_TOKEN }}
@@ -198,7 +198,7 @@ runs:
     # rebuilding.
     - name: Build service images
       if: steps.short-circuit.outputs.skipped != 'true'
-      uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+      uses: docker/bake-action@v5
       with:
         push: false
         files: docker-bake.hcl

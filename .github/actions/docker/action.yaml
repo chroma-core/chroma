@@ -18,17 +18,17 @@ runs:
   using: "composite"
   steps:
     - name: Log in to the Github Container registry
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      uses: docker/login-action@v2.1.0
       if: ${{ inputs.ghcr-username != '' }}
       with:
         registry: ghcr.io
         username: ${{ inputs.ghcr-username }}
         password: ${{ inputs.ghcr-password }}
     - name: Login to DockerHub
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      uses: docker/login-action@v2.1.0
       if: ${{ inputs.dockerhub-username != '' }}
       with:
         username: ${{ inputs.dockerhub-username }}
         password: ${{ inputs.dockerhub-password }}
     - name: Set up Blacksmith builder
-      uses: useblacksmith/setup-docker-builder@06dd9c83a5d541274d2e3ac67625560979275267 # v2.3.0
+      uses: useblacksmith/setup-docker-builder@v1

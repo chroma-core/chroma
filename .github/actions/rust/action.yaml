@@ -30,16 +30,14 @@ runs:
       run: |
         bash "${GITHUB_ACTION_PATH}/setup-rust.sh"
     - name: Install Protoc
-      uses: chroma-core/setup-protoc@df9e7872eaabfd0ddfafd9e27fe77c6229bc7d22 # v4c
+      uses: chroma-core/setup-protoc@v4c
       with:
         repo-token: ${{ inputs.github-token }}
         version: v35.0
     - name: Set up cache
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      uses: Swatinem/rust-cache@v2
       with:
         workspaces: ${{ inputs.workspaces }}
-        # Only main saves: the runs of the pull requests restore its cache, and their own would push it out of the 10 GB of Actions.
-        save-if: ${{ github.ref == 'refs/heads/main' }}
     - name: Setup Nextest
       if: ${{ inputs.install-nextest == 'true' }}
-      uses: taiki-e/install-action@eaa248e7e83aa1d4f575fb2e231e8a5da93dabc3 # nextest
+      uses: taiki-e/install-action@nextest
