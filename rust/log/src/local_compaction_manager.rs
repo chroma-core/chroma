@@ -283,7 +283,7 @@ impl FunctionRuns {
                         };
                         // A window that fails leaves the completion offset behind: the next window of the collection
                         // runs its function as the backfill of distributed Chroma.
-                        if let Err(err) = background.track_future(runner.run(window)).await {
+                        if let Err(err) = background.track_future(Box::pin(runner.run(window))).await {
                             tracing::warn!(collection_id = %collection_id, error = %err, "An attached function failed");
                         }
                     }
@@ -1541,7 +1541,7 @@ impl LocalCompactionManager {
                     let flusher = flusher.clone();
                     let flushed = flushed.clone();
                     async move {
-                        let result = AssertUnwindSafe(flusher.flush(collection_id))
+                        let result = AssertUnwindSafe(Box::pin(flusher.flush(collection_id)))
                             .catch_unwind()
                             .await
                             .unwrap_or(Err(CompactionManagerError::SpannFlushPanicked));
@@ -1824,13 +1824,12 @@ impl SpannFlusher {
         if let Some(stop) = &self.stop {
             stop.stop().await;
         }
-        let flush = self
-            .write_spann(
-                &collection_and_segments,
-                dim as usize,
-                Chunk::new(logs.into()),
-            )
-            .await;
+        let flush = Box::pin(self.write_spann(
+            &collection_and_segments,
+            dim as usize,
+            Chunk::new(logs.into()),
+        ))
+        .await;
         let flush = match flush {
             Ok(Some(flush)) => {
                 self.register(&collection_and_segments, SpannFlush { full, ..flush })
@@ -1933,11 +1932,11 @@ impl SpannFlusher {
         let vector_shard = SegmentShard::try_from((&collection_and_segments.vector_segment, 0))
             .map_err(|err| write(err.boxed()))?;
         let record_reader: Option<RecordSegmentReaderShard<'static>> =
-            match RecordSegmentReaderShard::from_segment(
+            match Box::pin(RecordSegmentReaderShard::from_segment(
                 &record_shard,
                 &provider.blockfile_provider,
                 None,
-            )
+            ))
             .await
             {
                 Ok(reader) => Some(reader),
@@ -2040,12 +2039,14 @@ impl SpannFlusher {
         spawn_flush_task(&mut commits, async move {
             #[cfg(test)]
             FlushStage::RecordCommit.fail_if(fail_at)?;
-            let files = Box::pin(record_writer.commit())
-                .await
-                .map_err(|err| CompactionManagerError::SpannWriteError(err.boxed()))?
-                .flush()
-                .await
-                .map_err(|err| CompactionManagerError::SpannWriteError(err.boxed()))?;
+            let files = Box::pin(
+                Box::pin(record_writer.commit())
+                    .await
+                    .map_err(|err| CompactionManagerError::SpannWriteError(err.boxed()))?
+                    .flush(),
+            )
+            .await
+            .map_err(|err| CompactionManagerError::SpannWriteError(err.boxed()))?;
             Ok((true, files))
         });
         let mut spann_writer = spann_writer;

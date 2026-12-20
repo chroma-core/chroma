@@ -2115,7 +2115,10 @@ async fn write_spann_failing_at(
 // failed would look done, and its records would be registered as flushed without being in its files.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flush_fails_when_any_of_its_stages_fails() {
-    let done = write_spann_failing_at(None).await.unwrap().unwrap();
+    let done = Box::pin(write_spann_failing_at(None))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(done.log_position, 30);
     for stage in [
         FlushStage::RecordApply,
@@ -2123,7 +2126,7 @@ async fn a_flush_fails_when_any_of_its_stages_fails() {
         FlushStage::RecordCommit,
         FlushStage::SpannCommit,
     ] {
-        let flush = write_spann_failing_at(Some(stage)).await;
+        let flush = Box::pin(write_spann_failing_at(Some(stage))).await;
         assert!(
             matches!(flush, Err(CompactionManagerError::SpannFlushPanicked)),
             "{stage:?}: the flush did not fail"

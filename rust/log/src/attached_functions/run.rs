@@ -359,7 +359,7 @@ impl FunctionRunner {
     /// Runs the ready synchronous functions of the input collection of a window on it.
     pub async fn run(&self, window: FunctionWindow) -> Result<(), Box<dyn ChromaError>> {
         if window.asynchronous {
-            return self.run_asynchronous(window).await;
+            return Box::pin(self.run_asynchronous(window)).await;
         }
         let input_id = window.input.collection.collection_id;
         // A collection whose functions failed waits for their next try, and one whose function stopped counts nothing:
@@ -367,7 +367,7 @@ impl FunctionRunner {
         if !self.sync_retry_due(input_id) || self.has_stopped_sync_function(input_id).await? {
             return Ok(());
         }
-        let ran = match self.run_synchronous(&window).await {
+        let ran = match Box::pin(self.run_synchronous(&window)).await {
             Ok(ran) => ran,
             Err(err) => {
                 self.fail_sync_functions(input_id).await?;
@@ -460,9 +460,8 @@ impl FunctionRunner {
                         .await?;
                 }
                 for apply in applies {
-                    let records = self
-                        .execute_window(&apply, &*executor, Some(&reader))
-                        .await?;
+                    let records =
+                        Box::pin(self.execute_window(&apply, &*executor, Some(&reader))).await?;
                     self.finish_run(&output, function.id, records, apply.end)
                         .await?;
                     self.apply_output(&output).await?;
@@ -471,9 +470,8 @@ impl FunctionRunner {
                 continue;
             }
             let (records, end) = if !behind {
-                let records = self
-                    .execute_window(window, &*executor, Some(&reader))
-                    .await?;
+                let records =
+                    Box::pin(self.execute_window(window, &*executor, Some(&reader))).await?;
                 (records, window.end)
             } else {
                 // The records and the log position they cover, at one moment, so that a record applied meanwhile is
@@ -740,11 +738,14 @@ impl FunctionRunner {
         output_reader: Option<&dyn OutputRecords>,
     ) -> Result<Vec<OperationRecord>, Box<dyn ChromaError>> {
         let provider = BlockfileProvider::new_memory();
-        let segment =
-            in_memory_record_segment(&provider, &window.input, before_as_adds(&window.before))
-                .await?;
+        let segment = Box::pin(in_memory_record_segment(
+            &provider,
+            &window.input,
+            before_as_adds(&window.before),
+        ))
+        .await?;
         let shard = SegmentShard::try_from((&segment, 0)).map_err(|e| e.boxed())?;
-        let reader = match RecordSegmentReaderShard::from_segment(&shard, &provider, None).await {
+        let reader = match Box::pin(RecordSegmentReaderShard::from_segment(&shard, &provider, None)).await {
             Ok(reader) => Some(reader),
             Err(_) if window.before.is_empty() => None,
             Err(e) => return Err(e.boxed()),
@@ -947,7 +948,7 @@ async fn in_memory_record_segment(
         .apply_materialized_log_chunk(&None, &materialized)
         .await
         .map_err(|e| e.boxed())?;
-    segment.file_path = writer.commit().await?.flush().await?;
+    segment.file_path = Box::pin(Box::pin(writer.commit()).await?.flush()).await?;
     Ok(segment)
 }
 
@@ -1138,7 +1139,7 @@ impl FunctionRunner {
             if function.completion_offset >= window.end {
                 continue;
             }
-            match self.run_one_asynchronous(&window, &function).await {
+            match Box::pin(self.run_one_asynchronous(&window, &function)).await {
                 Ok(()) => {}
                 Err(err) => {
                     tracing::warn!(attached_function_id = %function.id, error = %err, "An asynchronous attached function failed");
@@ -1215,13 +1216,12 @@ impl FunctionRunner {
                 sqlite_db: self.sqlite_db.clone(),
                 output: output.clone(),
             });
-            let records = self
-                .execute_window(
-                    &run,
-                    &*executor,
-                    reader.as_ref().map(|r| r as &dyn OutputRecords),
-                )
-                .await?;
+            let records = Box::pin(self.execute_window(
+                &run,
+                &*executor,
+                reader.as_ref().map(|r| r as &dyn OutputRecords),
+            ))
+            .await?;
             (records, window.end)
         };
         if let Some(output) = &output {
