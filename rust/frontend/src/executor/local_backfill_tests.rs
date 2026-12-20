@@ -439,8 +439,7 @@ async fn a_read_does_not_wait_for_a_backfill_when_the_index_is_behind_its_snapsh
             metadata: false,
         },
     };
-    f.executor
-        .get(get.clone(), |_| async { unreachable!() })
+    Box::pin(f.executor.get(get.clone(), |_| async { unreachable!() }))
         .await
         .expect("the index holds every record of the snapshot: no backfill");
     sqlx::query("UPDATE max_seq_id SET seq_id = 5 WHERE segment_id = ?")
@@ -448,8 +447,7 @@ async fn a_read_does_not_wait_for_a_backfill_when_the_index_is_behind_its_snapsh
         .execute(f.db.get_conn())
         .await
         .unwrap();
-    f.executor
-        .get(get.clone(), |_| async { unreachable!() })
+    Box::pin(f.executor.get(get.clone(), |_| async { unreachable!() }))
         .await
         .expect(
             "SQLite ahead of the index: the get reads the tail of the log, without the compactor",
@@ -666,15 +664,13 @@ async fn repeated_reads_skip_replay_and_inspection_but_eviction_replays_tail() {
         },
     };
     assert_eq!(f.metrics.counts(), (0, 0));
-    f.executor
-        .get(get.clone(), |_| async { unreachable!() })
+    Box::pin(f.executor.get(get.clone(), |_| async { unreachable!() }))
         .await
         .unwrap();
     assert_eq!(f.metrics.counts(), (1, 1));
     for _ in 0..10 {
         let mut executor = f.executor.clone();
-        let records = executor
-            .get(get.clone(), |_| async { unreachable!() })
+        let records = Box::pin(executor.get(get.clone(), |_| async { unreachable!() }))
             .await
             .unwrap();
         assert_eq!(records.result.records[0].embedding, Some(vec![4.0; 3]));

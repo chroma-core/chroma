@@ -1112,8 +1112,12 @@ impl LocalExecutor {
         };
         let shard = SegmentShard::try_from((&collection_and_segments.record_segment, 0))
             .map_err(|err| ExecutorError::Internal(err.boxed()))?;
-        match RecordSegmentReaderShard::from_segment(&shard, &provider.blockfile_provider, None)
-            .await
+        match Box::pin(RecordSegmentReaderShard::from_segment(
+            &shard,
+            &provider.blockfile_provider,
+            None,
+        ))
+        .await
         {
             Ok(records) => Ok(Some(records)),
             Err(err)
@@ -1233,7 +1237,7 @@ impl LocalExecutor {
         ) else {
             return Ok(None);
         };
-        let records = self.spann_records(collection_and_segments).await?;
+        let records = Box::pin(self.spann_records(collection_and_segments)).await?;
         let index = match &records {
             None => None,
             Some(_) => {
@@ -1804,7 +1808,7 @@ impl SpannWarmUp {
             loop {
                 #[cfg(test)]
                 stop_warm_up(collection_id).await;
-                let opened = open_record_segment(&record_segment, &provider).await;
+                let opened = Box::pin(open_record_segment(&record_segment, &provider)).await;
                 match &opened {
                     Err(err) if err.code() == ErrorCodes::NotFound => tracing::debug!(
                         collection_id = %collection_id,
@@ -1850,10 +1854,14 @@ async fn open_record_segment(
     provider: &SpannProvider,
 ) -> Result<(), Box<dyn ChromaError>> {
     let shard = SegmentShard::try_from((record_segment, 0)).map_err(|err| err.boxed())?;
-    RecordSegmentReaderShard::from_segment(&shard, &provider.blockfile_provider, None)
-        .await
-        .map(|_| ())
-        .map_err(|err| err.boxed())
+    Box::pin(RecordSegmentReaderShard::from_segment(
+        &shard,
+        &provider.blockfile_provider,
+        None,
+    ))
+    .await
+    .map(|_| ())
+    .map_err(|err| err.boxed())
 }
 
 // The backoff of the reads of SPANN collections, from a retry config as the executor of distributed Chroma builds it.

@@ -5248,7 +5248,10 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_conditional_read_of_hnsw_takes_the_position_that_it_read() {
-        only_a_conditional_read_takes_the_position_that_it_read(false).await;
+        Box::pin(only_a_conditional_read_takes_the_position_that_it_read(
+            false,
+        ))
+        .await;
     }
 
     #[test]
@@ -5445,7 +5448,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_conditional_read_that_applies_the_log_commits_without_a_conflict() {
-        a_read_that_applies_the_log_commits_without_a_conflict(false).await;
+        Box::pin(a_read_that_applies_the_log_commits_without_a_conflict(
+            false,
+        ))
+        .await;
     }
 
     #[test]
@@ -5715,7 +5721,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_later_conditional_read_answers_the_state_at_its_token_or_is_stale() {
-        a_later_read_answers_the_state_at_its_token_or_is_stale(false).await;
+        Box::pin(a_later_read_answers_the_state_at_its_token_or_is_stale(
+            false,
+        ))
+        .await;
     }
 
     #[test]
@@ -5917,7 +5926,7 @@ mod tests {
     // that applies nothing again leaves it.
     #[tokio::test]
     async fn an_hnsw_collection_has_one_more_version_for_each_apply_of_records() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
         assert_eq!(count_records(&mut frontend, &collection).await, 1);
         let applied = collection_version(&mut frontend, &collection).await;
         assert!(applied >= 1, "version {applied} after the first apply");
@@ -6029,7 +6038,7 @@ mod tests {
     // so that adding an id again does not count it twice, and a delete takes it off.
     #[tokio::test]
     async fn record_counter_counts_the_records_of_its_input_collection() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
         let add = |ids: &[&str]| {
             AddCollectionRecordsRequest::try_new(
                 TENANT.to_string(),
@@ -7330,9 +7339,9 @@ mod tests {
             .await
             .unwrap();
         let mut missed = frontend.clone();
-        miss_the_window_of(&db, &collection, 1, async {
+        Box::pin(miss_the_window_of(&db, &collection, 1, async {
             upsert_with(&mut missed, &collection, "a", &version(3)).await
-        })
+        }))
         .await;
         upsert_with(&mut frontend, &collection, "a", &version(4)).await;
         let records = wait_for_output(&mut frontend, output, |records| {
@@ -7393,10 +7402,10 @@ mod tests {
             .await
             .unwrap();
         let mut missed = frontend.clone();
-        miss_the_window_of(&db, &collection, 2, async {
+        Box::pin(miss_the_window_of(&db, &collection, 2, async {
             upsert_with(&mut missed, &collection, "a", &color("green")).await;
             upsert_with(&mut missed, &collection, "b", &color("green")).await;
-        })
+        }))
         .await;
         upsert_with(&mut frontend, &collection, "c", &color("green")).await;
         let records = wait_for_output(&mut frontend, output, |records| {
@@ -8225,7 +8234,7 @@ mod tests {
         let mut frontend = frontend_with_spann(root.path(), true).await;
         let collection_id = create(&mut frontend).await;
         for chunk in records[..300].chunks(100) {
-            write(&mut frontend, collection_id, chunk).await;
+            Box::pin(write(&mut frontend, collection_id, chunk)).await;
         }
         let segments = frontend
             .sysdb_client
@@ -8239,7 +8248,7 @@ mod tests {
         let mut frontend = frontend_with_spann_grace(root.path(), std::time::Duration::ZERO).await;
         let collection_id = create(&mut frontend).await;
         for chunk in records.chunks(100) {
-            write(&mut frontend, collection_id, chunk).await;
+            Box::pin(write(&mut frontend, collection_id, chunk)).await;
         }
         let segments = frontend
             .sysdb_client
@@ -8944,9 +8953,9 @@ mod tests {
         // A read that waits for a write that waits for it stops both until the busy timeout of SQLite, 1000 s: the test
         // fails long before.
         let Ok(((), mut wrong, searched, got)) =
-            tokio::time::timeout(READS_DURING_WRITES_WAIT, async {
+            Box::pin(tokio::time::timeout(READS_DURING_WRITES_WAIT, async {
                 tokio::join!(writer, queries, searches, gets)
-            })
+            }))
             .await
         else {
             return vec![format!(
@@ -9431,7 +9440,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_get_across_a_flush_answers_for_its_snapshot() {
         let grace = chroma_log::SpannVersionGrace::default().0;
-        let wrong = read_across_flushes(SpannRead::Get, 1, grace, 0).await;
+        let wrong = Box::pin(read_across_flushes(SpannRead::Get, 1, grace, 0)).await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -9439,7 +9448,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_query_across_a_flush_answers_for_its_snapshot() {
         let grace = chroma_log::SpannVersionGrace::default().0;
-        let wrong = read_across_flushes(SpannRead::Query, 1, grace, 0).await;
+        let wrong = Box::pin(read_across_flushes(SpannRead::Query, 1, grace, 0)).await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -9448,7 +9457,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_get_across_two_flushes_answers_for_its_snapshot() {
         let grace = chroma_log::SpannVersionGrace::default().0;
-        let wrong = read_across_flushes(SpannRead::Get, 2, grace, 0).await;
+        let wrong = Box::pin(read_across_flushes(SpannRead::Get, 2, grace, 0)).await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -9457,21 +9466,39 @@ mod tests {
     // last flush, without an error.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_get_whose_files_two_flushes_removed_answers_for_the_last_flush() {
-        let wrong = read_across_flushes(SpannRead::Get, 2, std::time::Duration::ZERO, 2).await;
+        let wrong = Box::pin(read_across_flushes(
+            SpannRead::Get,
+            2,
+            std::time::Duration::ZERO,
+            2,
+        ))
+        .await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     // The same for a query, which reads again as a get does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_query_whose_files_two_flushes_removed_answers_for_the_last_flush() {
-        let wrong = read_across_flushes(SpannRead::Query, 2, std::time::Duration::ZERO, 2).await;
+        let wrong = Box::pin(read_across_flushes(
+            SpannRead::Query,
+            2,
+            std::time::Duration::ZERO,
+            2,
+        ))
+        .await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     // The same for a count.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_count_whose_files_two_flushes_removed_answers_for_the_last_flush() {
-        let wrong = read_across_flushes(SpannRead::Count, 2, std::time::Duration::ZERO, 2).await;
+        let wrong = Box::pin(read_across_flushes(
+            SpannRead::Count,
+            2,
+            std::time::Duration::ZERO,
+            2,
+        ))
+        .await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -9481,7 +9508,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_search_across_a_flush_answers_for_its_snapshot() {
         let grace = chroma_log::SpannVersionGrace::default().0;
-        let wrong = read_across_flushes(SpannRead::Search, 1, grace, 0).await;
+        let wrong = Box::pin(read_across_flushes(SpannRead::Search, 1, grace, 0)).await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -9489,7 +9516,13 @@ mod tests {
     // snapshot, as a get does, and answers for the last flush.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_spann_search_whose_files_two_flushes_removed_answers_for_the_last_flush() {
-        let wrong = read_across_flushes(SpannRead::Search, 2, std::time::Duration::ZERO, 2).await;
+        let wrong = Box::pin(read_across_flushes(
+            SpannRead::Search,
+            2,
+            std::time::Duration::ZERO,
+            2,
+        ))
+        .await;
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -9622,23 +9655,22 @@ mod tests {
                     .push((collection_id, code));
                 plans.store(0, Ordering::Relaxed);
                 let executor = &mut frontend.executor;
-                let answer = tokio::time::timeout(Duration::from_secs(60), async {
+                let answer = Box::pin(tokio::time::timeout(Duration::from_secs(60), async {
                     match read {
-                        SpannRead::Get => executor
-                            .get(
-                                Get {
-                                    scan: scan.clone(),
-                                    filter: Filter::default(),
-                                    limit: Limit {
-                                        offset: 0,
-                                        limit: None,
-                                    },
-                                    proj: projection.clone(),
+                        SpannRead::Get => Box::pin(executor.get(
+                            Get {
+                                scan: scan.clone(),
+                                filter: Filter::default(),
+                                limit: Limit {
+                                    offset: 0,
+                                    limit: None,
                                 },
-                                plan_that_fails(&plans, collection_id),
-                            )
-                            .await
-                            .map(|_| ()),
+                                proj: projection.clone(),
+                            },
+                            plan_that_fails(&plans, collection_id),
+                        ))
+                        .await
+                        .map(|_| ()),
                         SpannRead::Query => executor
                             .knn(
                                 Knn {
@@ -9657,17 +9689,16 @@ mod tests {
                             )
                             .await
                             .map(|_| ()),
-                        SpannRead::Search => executor
-                            .search(
-                                Search {
-                                    scan: scan.clone(),
-                                    payloads: vec![ranked.clone()],
-                                    read_level: Default::default(),
-                                },
-                                plan_that_fails(&plans, collection_id),
-                            )
-                            .await
-                            .map(|_| ()),
+                        SpannRead::Search => Box::pin(executor.search(
+                            Search {
+                                scan: scan.clone(),
+                                payloads: vec![ranked.clone()],
+                                read_level: Default::default(),
+                            },
+                            plan_that_fails(&plans, collection_id),
+                        ))
+                        .await
+                        .map(|_| ()),
                         SpannRead::Count => executor
                             .count(
                                 Count {
@@ -9679,7 +9710,7 @@ mod tests {
                             .await
                             .map(|_| ()),
                     }
-                })
+                }))
                 .await;
                 match answer {
                     Ok(Err(err)) if err.code() == ErrorCodes::NotFound => {}
@@ -10269,10 +10300,12 @@ mod tests {
             .unwrap();
         let provider = manager.spann_provider().unwrap();
         let shard = chroma_types::SegmentShard::try_from((&segments.record_segment, 0)).unwrap();
-        let records = chroma_segment::blockfile_record::RecordSegmentReaderShard::from_segment(
-            &shard,
-            &provider.blockfile_provider,
-            None,
+        let records = Box::pin(
+            chroma_segment::blockfile_record::RecordSegmentReaderShard::from_segment(
+                &shard,
+                &provider.blockfile_provider,
+                None,
+            ),
         )
         .await
         .unwrap();
@@ -10871,7 +10904,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_paths_reject_collection_from_other_tenant() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
 
         let get_err = frontend
             .get(
@@ -10945,7 +10978,7 @@ mod tests {
 
     #[tokio::test]
     async fn search_with_a_dense_query_of_another_dimension_answers_as_the_query() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
         let query_err = frontend
             .query(
                 QueryRequest::try_new(
@@ -11008,7 +11041,7 @@ mod tests {
                 )
                 .await
         }
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
         let seeded = status(&mut frontend, collection.collection_id)
             .await
             .unwrap();
@@ -11042,7 +11075,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_paths_reject_collection_from_other_tenant() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
 
         let add_err = frontend
             .add(
@@ -11140,7 +11173,7 @@ mod tests {
 
     #[tokio::test]
     async fn collection_id_paths_reject_collection_from_other_database() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
 
         let get_err = frontend
             .get(
@@ -11175,7 +11208,7 @@ mod tests {
 
     #[tokio::test]
     async fn collection_metadata_paths_reject_collection_from_other_tenant() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
 
         let index_err = frontend
             .indexing_status(
@@ -11344,7 +11377,7 @@ mod tests {
 
     #[tokio::test]
     async fn attached_function_paths_reject_collection_from_other_tenant() {
-        let (mut frontend, collection) = seeded_collection().await;
+        let (mut frontend, collection) = Box::pin(seeded_collection()).await;
         let collection_id = collection.collection_id.to_string();
 
         let attach_err = frontend
@@ -13013,7 +13046,7 @@ mod tests {
         let (collection, _) = ten_records(&mut frontend, "search_add_pending").await;
         let collection_id = collection.collection_id;
         let mut adding = frontend.clone();
-        let (add, apply) = held_before_the_index("late", async move {
+        let (add, apply) = Box::pin(held_before_the_index("late", async move {
             adding
                 .add(records_of(
                     collection_id,
@@ -13022,7 +13055,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-        })
+        }))
         .await;
         let answered = within_ten_seconds(
             frontend.search(dense_search_of(collection_id, Some(kind_is("a")))),
@@ -13048,9 +13081,10 @@ mod tests {
             chroma_sqlite::config::JournalMode::Wal,
         ] {
             let root = tempfile::tempdir().unwrap();
-            let (mut frontend, collection_id) = saving_every_two(root.path(), journal_mode).await;
+            let (mut frontend, collection_id) =
+                Box::pin(saving_every_two(root.path(), journal_mode)).await;
             let mut adding = frontend.clone();
-            let (add, apply) = held_before_the_index("late1", async move {
+            let (add, apply) = Box::pin(held_before_the_index("late1", async move {
                 adding
                     .add(records_of(
                         collection_id,
@@ -13059,7 +13093,7 @@ mod tests {
                     ))
                     .await
                     .unwrap();
-            })
+            }))
             .await;
             let answered = within_ten_seconds(
                 frontend.query(query_of(collection_id, Some(kind_is("a")))),
@@ -13091,9 +13125,10 @@ mod tests {
             chroma_sqlite::config::JournalMode::Wal,
         ] {
             let root = tempfile::tempdir().unwrap();
-            let (mut frontend, collection_id) = saving_every_two(root.path(), journal_mode).await;
+            let (mut frontend, collection_id) =
+                Box::pin(saving_every_two(root.path(), journal_mode)).await;
             let mut adding = frontend.clone();
-            let (add, apply) = held_before_the_index("late1", async move {
+            let (add, apply) = Box::pin(held_before_the_index("late1", async move {
                 adding
                     .add(records_of(
                         collection_id,
@@ -13102,7 +13137,7 @@ mod tests {
                     ))
                     .await
                     .unwrap();
-            })
+            }))
             .await;
             let got = within_ten_seconds(
                 frontend.get(
