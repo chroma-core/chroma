@@ -1,5 +1,5 @@
 black==23.3.0 # match what's in pyproject.toml
-boto3>=1.44 # Without a lower bound, python-dateutil 4, which botocore does not take, leads uv to boto3 0.0.3, which does not import on Python 3.11
+boto3
 build
 chroma-hnswlib==0.7.6
 fastapi>=0.115.9
@@ -20,4 +20,5 @@ pytest-asyncio
 pytest-rerunfailures
 pytest-xdist
 setuptools_scm
+snowballstemmer
 types-protobuf
