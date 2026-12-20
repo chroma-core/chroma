@@ -299,11 +299,14 @@ pub fn vacuum(args: VacuumArgs) -> Result<(), CliError> {
 
     let res = if let Some(secs) = args.timeout {
         runtime.block_on(async {
-            timeout(Duration::from_secs(secs), vacuum_chroma(config.frontend))
-                .await
-                .unwrap_or_else(|_elapsed| {
-                    Err(Box::new(VacuumError::VacuumFailed) as Box<dyn std::error::Error>)
-                })
+            Box::pin(timeout(
+                Duration::from_secs(secs),
+                vacuum_chroma(config.frontend),
+            ))
+            .await
+            .unwrap_or_else(|_elapsed| {
+                Err(Box::new(VacuumError::VacuumFailed) as Box<dyn std::error::Error>)
+            })
         })
     } else {
         runtime.block_on(vacuum_chroma(config.frontend))
@@ -462,7 +465,7 @@ mod tests {
             before >= 10,
             "the server kept the log of the function behind: {before} rows"
         );
-        vacuum_chroma(config).await.unwrap();
+        Box::pin(vacuum_chroma(config)).await.unwrap();
         let after = log_rows_after(root.path(), collection.collection_id, offset).await;
         assert_eq!(
             after, before,

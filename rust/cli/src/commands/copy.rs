@@ -3112,15 +3112,16 @@ mod tests {
         let (source, _source_server, target, target_server) =
             source_and_target(records(0..250)).await;
         target_server.lock().unwrap().without_search = true;
-        let (result, _) = within_30_s(copy_books(&source, &target)).await;
+        let (result, _) = Box::pin(within_30_s(copy_books(&source, &target))).await;
         result.unwrap();
-        let (result, term) = within_30_s(copy_books(&source, &target)).await;
+        let (result, term) = Box::pin(within_30_s(copy_books(&source, &target))).await;
         result.unwrap();
         assert!(said(&term, "is already copied"), "{:?}", term.output);
         target_server.lock().unwrap().collections[0]
             .records
             .extend(records(1000..1003));
-        let (result, term) = within_30_s(again_with(&source, &target, OnExisting::Force)).await;
+        let (result, term) =
+            Box::pin(within_30_s(again_with(&source, &target, OnExisting::Force))).await;
         result.unwrap();
         assert!(
             said(&term, "0 records added, 0 written again, 3 removed"),
@@ -3136,7 +3137,7 @@ mod tests {
         let (source, source_server, target, _target_server) =
             source_and_target(records(0..250)).await;
         source_server.lock().unwrap().without_search = true;
-        let (result, _) = within_30_s(copy_books(&source, &target)).await;
+        let (result, _) = Box::pin(within_30_s(copy_books(&source, &target))).await;
         let error = result.unwrap_err().to_string();
         assert!(
             error.contains("Search operation is not implemented"),
