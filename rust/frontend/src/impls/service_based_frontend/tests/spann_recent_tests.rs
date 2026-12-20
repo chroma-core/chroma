@@ -502,7 +502,7 @@ fn record(id: &str, vector: [f32; 2], group: i64) -> (String, Vec<f32>, i64) {
     (id.to_string(), vector.to_vec(), group)
 }
 
-// (a) An id updated three times across reads, with a flush between two of them, answers its last vector and metadata
+// An id updated three times across reads, with a flush between two of them, answers its last vector and metadata
 // at every read, once.
 #[test]
 fn an_id_updated_across_reads_answers_its_last_version_once() {
@@ -540,7 +540,7 @@ async fn an_id_updated_across_reads_answers_its_last_version_once_impl() {
     }
 }
 
-// (b) An id deleted across reads is gone; added again, it answers its new vector.
+// An id deleted across reads is gone; added again, it answers its new vector.
 #[test]
 fn an_id_deleted_and_added_again_across_reads_answers_its_new_version() {
     on_a_large_stack(
@@ -576,7 +576,7 @@ async fn an_id_deleted_and_added_again_across_reads_answers_its_new_version_impl
     );
 }
 
-// (c) Of two ids, the one new records touch answers its new version, the other the version the index kept.
+// Of two ids, the one new records touch answers its new version, the other the version the index kept.
 #[test]
 fn an_id_no_new_record_touches_keeps_its_version() {
     on_a_large_stack(
@@ -607,7 +607,7 @@ async fn an_id_no_new_record_touches_keeps_its_version_impl() {
     );
 }
 
-// (d) A filter on metadata that an update in the tail changed selects by the new value.
+// A filter on metadata that an update in the tail changed selects by the new value.
 #[test]
 fn a_filter_selects_by_the_metadata_of_the_last_update() {
     on_a_large_stack(

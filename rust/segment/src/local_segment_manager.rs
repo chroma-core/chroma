@@ -872,7 +872,7 @@ impl LocalSegmentManager {
         let indexes = entries(&root.join(format!("{prefix}/hnsw")), true).await?;
         // The folders of the HNSW indexes of the centers, one for each index that a flush wrote, listed a hundred at a
         // time as well, each listing on the blocking threads of tokio. The stream owns its paths: one that borrowed
-        // them made the future of the compaction, which must be Send, too general for the compiler to prove it.
+        // them would make the future of the compaction, which must be Send, too general for the compiler to prove it.
         let mut listings = futures::stream::iter(indexes.clone())
             .map(|index| {
                 let folder = index.clone();
@@ -1058,8 +1058,8 @@ impl LocalSegmentManager {
     }
 
     /// The folders of the segments of SPANN collections that the catalog does not have and that no deletion recorded in
-    /// blockfile_cleanup, with the bytes of their files, which stay on the disk. A server that knows nothing of SPANN
-    /// on the single node, as Chroma 1.5.9, leaves them when it deletes a SPANN collection; a database file put back
+    /// blockfile_cleanup, with the bytes of their files, which stay on the disk. A server without SPANN on the single
+    /// node, such as Chroma 1.5.9, leaves them when it deletes a SPANN collection; a database file put back
     /// from an older copy does not have the collections made after it, nor does a copy taken without its log.
     pub async fn unknown_blockfile_segments(
         &self,
@@ -1112,10 +1112,10 @@ impl LocalSegmentManager {
                     .join(", ");
                 tracing::warn!(
                     "{} folders of SPANN segments that the catalog does not have stay on the disk, {} bytes: a server \
-                     that knows nothing of SPANN, as Chroma 1.5.9, leaves them when it deletes a SPANN collection, and a \
-                     database file put back from an older copy, or copied without its log, does not have the collections \
-                     made after it. They hold the vectors of those collections; remove them by hand once they are not \
-                     needed: {}",
+                     without SPANN on the single node, such as Chroma 1.5.9, leaves them when it deletes a SPANN \
+                     collection, and a database file put back from an older copy, or copied without its log, does not \
+                     have the collections made after it. They hold the vectors of those collections; remove them by \
+                     hand once they are not needed: {}",
                     unknown.len(),
                     bytes,
                     folders

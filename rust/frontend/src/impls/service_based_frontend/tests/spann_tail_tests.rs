@@ -754,8 +754,7 @@ async fn a_spann_collection_deleted_with_a_log_leaves_nothing_to_flush_impl() {
         .all(|file| !file.to_string_lossy().contains(&deleted.to_string())));
 }
 
-// One round of the timer flushes every SPANN collection over its thresholds, one after the other, and leaves an HNSW
-// collection as it is.
+// One round of the timer flushes every SPANN collection over its thresholds and leaves an HNSW collection as it is.
 #[test]
 fn a_round_of_the_timer_flushes_every_spann_collection_over_its_thresholds() {
     on_a_large_stack(
@@ -1081,8 +1080,7 @@ async fn a_reset_with_a_spann_log_leaves_a_server_that_writes_and_flushes_impl()
 }
 
 // With the option spann off, a SPANN collection with records in its log still reads them, refuses a write, and the timer
-// flushes them, as the replay of its log on a read flushed them before the timer: the files take the writes that the
-// server accepted with the option on.
+// flushes them: the files take the writes that the server accepted with the option on.
 #[test]
 fn with_the_option_off_a_spann_collection_reads_and_flushes_its_log() {
     on_a_large_stack(

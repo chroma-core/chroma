@@ -1377,7 +1377,7 @@ impl LocalExecutor {
         let hnsw_reader = self
             .try_backfill_collection(&plan.scan.collection_and_segments)
             .await?;
-        // As distributed Chroma (rust/worker/src/server.rs:697-701): an uninitialized collection has no results.
+        // As distributed Chroma (rust/worker/src/server.rs): an uninitialized collection has no results.
         if plan.scan.collection_and_segments.is_uninitialized() {
             return Ok(SearchResult {
                 results: vec![Default::default(); plan.payloads.len()],
@@ -1443,7 +1443,7 @@ impl LocalExecutor {
             return self.spann_search_in_one_snapshot(plan).await;
         }
         let internal = |err: SqliteMetadataError| ExecutorError::Internal(Box::new(err));
-        // As distributed Chroma (rust/worker/src/server.rs:712): a search reads the log as its read level asks. SQLite
+        // As distributed Chroma (rust/worker/src/server.rs): a search reads the log as its read level asks. SQLite
         // holds the records of the whole log, whatever the level: below IndexAndWal the records it gives that this read
         // does not see are left out. One difference from distributed Chroma, whose metadata stops at its last compaction:
         // filters and sparse leaves read the current data of the records.
@@ -1452,7 +1452,7 @@ impl LocalExecutor {
         let (mut snapshot, collection_and_segments, tail) = self
             .spann_snapshot(&plan.scan.collection_and_segments, read_level)
             .await?;
-        // As distributed Chroma (rust/worker/src/server.rs:697-701): an uninitialized collection has no results.
+        // As distributed Chroma (rust/worker/src/server.rs): an uninitialized collection has no results.
         if collection_and_segments.is_uninitialized() {
             return Ok(SearchResult {
                 results: vec![Default::default(); plan.payloads.len()],

@@ -93,7 +93,8 @@ impl LocalStorage {
 
     // A file written in full next to its key, synced, then renamed over the key: a crash leaves the old file or the
     // new one, never a part of one, and the bytes are on disk before the caller records the key.
-    // The file gets the permissions that std::fs::write gave it, 0666 less the umask, not the 0600 of a temporary file.
+    // The file gets the permissions that std::fs::write gives a file, 0666 less the umask, not the 0600 of a temporary
+    // file.
     fn write_durably(parent: &Path, file_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Self::create_folders_durably(parent)?;
         let mut builder = tempfile::Builder::new();

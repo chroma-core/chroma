@@ -930,7 +930,7 @@ impl SqliteSysDb {
     }
 
     /// The fork of a collection, as the sysdb of distributed Chroma makes it
-    /// (go/pkg/sysdb/coordinator/table_catalog.go:1053-1248): a new collection in the database of the source with its
+    /// (go/pkg/sysdb/coordinator/table_catalog.go): a new collection in the database of the source with its
     /// stored configuration, schema, dimension and metadata, new segments of the same type, scope and metadata, and
     /// one more fork in the lineage of the root. The records are copied by the caller.
     pub(crate) async fn fork_collection(
@@ -1112,7 +1112,7 @@ impl SqliteSysDb {
     }
 
     /// The number of forks in the lineage of a collection, as distributed Chroma counts them
-    /// (go/pkg/sysdb/coordinator/table_catalog.go:1251-1292): the forks of its root and of every collection forked
+    /// (go/pkg/sysdb/coordinator/table_catalog.go): the forks of its root and of every collection forked
     /// from it, deleted or not. When the root is deleted the lineage cannot be read.
     pub(crate) async fn count_forks(
         &self,
@@ -1847,7 +1847,6 @@ impl SqliteSysDb {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     // With visible_only, as a user reads the catalog: without the targets of the forks still copying (00019).
     #[allow(clippy::too_many_arguments)]
     async fn get_collections_with_conn<'a, C>(
@@ -2392,10 +2391,6 @@ impl Configurable<SqliteSysDbConfig> for SqliteSysDb {
     }
 }
 
-/// FlushCollectionCompaction on a connection of the caller: the new files of each segment and the log position they
-/// cover, as the max_seq_id of the segment, which never goes down; a segment of another collection fails the whole
-/// flush. A caller can record a flush in the transaction of other writes to the same database, as the compaction of a
-/// SPANN collection on a single node does with its records.
 /// One more failed compaction of a collection, as distributed Chroma counts them
 /// (go/pkg/sysdb/metastore/db/dao/collection.go).
 pub async fn increment_compaction_failure_count_in(
@@ -2443,6 +2438,10 @@ pub async fn reset_compaction_failure_counts_in(
     .rows_affected())
 }
 
+/// FlushCollectionCompaction on a connection of the caller: the new files of each segment and the log position they
+/// cover, as the max_seq_id of the segment, which never goes down; a segment of another collection fails the whole
+/// flush. A caller can record a flush in the transaction of other writes to the same database, as the compaction of a
+/// SPANN collection on a single node does with its records.
 pub async fn flush_compaction_in(
     conn: &mut sqlx::SqliteConnection,
     collection_id: CollectionUuid,
@@ -3289,8 +3288,6 @@ mod tests {
         assert_eq!(collection.metadata, Some(collection_metadata));
     }
 
-    // As the sysdb of distributed Chroma: the files of a segment are kept, a flush replaces them together with the log
-    // position they cover, and a fork shares them.
     // As distributed Chroma (go/pkg/sysdb/metastore/db/dao/collection.go): each failed compaction counts one more, the
     // collection reads show the count, and a flush that succeeds sets it back to 0.
     #[tokio::test]
@@ -3388,6 +3385,9 @@ mod tests {
         assert_eq!(count().await, 0);
     }
 
+    // As the sysdb of distributed Chroma: the files of a segment are kept, and a flush replaces them together with the
+    // log position they cover. A fork on the single node starts with new segments without files: the caller copies its
+    // records.
     #[tokio::test]
     async fn test_flush_compaction_keeps_the_files_of_the_segments() {
         let db = get_new_sqlite_db().await;

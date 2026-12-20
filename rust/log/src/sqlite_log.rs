@@ -939,8 +939,9 @@ impl SqliteLog {
             }
         }
         // The commit and the backfill of the write run in a task of their own. A client that goes away drops the future of
-        // its request: a write committed to the log stayed there unapplied, seen by no read until another write of the
-        // collection or a restart. As in distributed Chroma, a write that reaches the log is seen by the reads.
+        // its request: otherwise a write committed to the log would stay there unapplied, seen by no read until another
+        // write of the collection or a restart. As in distributed Chroma, a write that reaches the log is seen by the
+        // reads.
         let handle = self.compactor_handle.get().cloned();
         tokio::spawn(async move {
             tx.commit().await.map_err(WrappedSqlxError)?;

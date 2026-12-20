@@ -43,7 +43,7 @@ const SAY_WAITING_AFTER: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(20)
 };
-/// Where the bar shows nothing, as in the Docker command of the guide, how often a line says how the copy goes.
+/// Where no bar is drawn, as without a terminal in a container, how often a line says how the copy goes.
 const LINE_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug)]
@@ -2386,7 +2386,7 @@ mod tests {
     async fn a_copy_goes_on_however_many_times_the_target_refuses_it() {
         let (source, _source_server, target, target_server) =
             source_and_target(records(0..250)).await;
-        // More than the 3 retries of the client: with those, the copy stopped here.
+        // More than the 3 retries of the client: the copy goes on past them.
         target_server.lock().unwrap().add_failures = (0..5).map(|_| Failure::Refused(1)).collect();
         let started = Instant::now();
         let (result, _) = copy_books(&source, &target).await;
@@ -2686,7 +2686,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn resume_fills_the_pages_missing_in_the_middle() {
-        // What an earlier version of the copy leaves, writing its pages out of order.
+        // A target whose pages were written out of order, with gaps between them.
         let (source, _source_server, target, target_server) =
             source_and_target(records(0..500)).await;
         let mut there = records(0..100);

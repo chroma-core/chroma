@@ -206,7 +206,7 @@ async fn repairs_legacy_construction_settings_and_preserves_records_and_logs() {
                 .unwrap();
         // The save at the threshold writes the files and publishes its position in the background, and the purge of the
         // log asked during it comes after it: the records and the positions read below, which the repair must keep, are
-        // those after both, as a write left them when it saved and purged before it returned.
+        // those after both.
         registry
             .get::<LocalSegmentManager>()
             .unwrap()

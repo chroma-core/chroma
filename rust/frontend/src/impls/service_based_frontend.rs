@@ -5309,7 +5309,7 @@ mod tests {
     }
 
     // The log of a collection in use follows the configuration: with no cutoff and an interval of 1 s, the purge of the
-    // timer removes what a flush applied, instead of keeping it for 12 hours until a purge in 2.
+    // timer removes what a flush applied, instead of keeping it until the default cutoff and interval.
     #[test]
     fn the_purge_of_a_conditional_collection_follows_the_configuration() {
         on_a_large_stack(TestRuntime::FourWorkers, || async {
@@ -8611,9 +8611,9 @@ mod tests {
         );
     }
 
-    // As Chroma Cloud (go/pkg/sysdb/coordinator/model/collection_configuration.go): an HNSW update of a SPANN collection
-    // fails, with its message, as a bad request where Chroma Cloud answers 500; a SPANN update applies, and an HNSW
-    // collection takes an HNSW update.
+    // As distributed Chroma (go/pkg/sysdb/coordinator/model/collection_configuration.go): an HNSW update of a SPANN
+    // collection fails with its message, here as a bad request; a SPANN update applies, and an HNSW collection takes an
+    // HNSW update.
     #[tokio::test]
     async fn an_hnsw_update_of_a_spann_collection_fails() {
         let root = tempfile::tempdir().unwrap();
@@ -8982,21 +8982,7 @@ mod tests {
         );
     }
 
-    // The same on an HNSW collection, for a comparison with SPANN: run by hand, it prints what went otherwise.
-    #[test]
-    #[ignore = "an HNSW comparison, run by hand"]
-    fn hnsw_reads_during_writes_see_one_moment() {
-        let wrong = on_a_large_stack(TestRuntime::FourWorkers, || {
-            reads_during_writes(KnnIndex::Hnsw, 30)
-        });
-        println!(
-            "HNSW: {} answers mixed two moments, for example {:?}",
-            wrong.len(),
-            &wrong[..wrong.len().min(8)]
-        );
-    }
-
-    // The runtime of a test on a large stack, that of the attribute it had: #[tokio::test], one thread, or
+    // The runtime of a test on a large stack, the one its attribute would give: #[tokio::test], one thread, or
     // #[tokio::test(flavor = "multi_thread", worker_threads = 4)].
     enum TestRuntime {
         CurrentThread,
@@ -9004,9 +8990,9 @@ mod tests {
     }
 
     // The tests whose futures come near the 2 MiB of the thread of a test in debug, or go past them, run as the tests of
-    // the compactor and of SPANN do: on a thread of 8 MiB, with the runtime of their attribute, its threads of 8 MiB
-    // too. The tests of reads during writes go past 2 MiB in debug; a_spann_flush_removes_the_versions_it_replaced,
-    // whose deepest point depends on the timing, can go past them too.
+    // the compactor and of SPANN do: on a thread of 8 MiB, with the runtime their attribute would give, its threads of
+    // 8 MiB too. The tests of reads during writes go past 2 MiB in debug;
+    // a_spann_flush_removes_the_versions_it_replaced, whose deepest point depends on the timing, can go past them too.
     fn on_a_large_stack<F, Fut, T>(runtime: TestRuntime, test: F) -> T
     where
         F: FnOnce() -> Fut + Send + 'static,
@@ -9583,8 +9569,7 @@ mod tests {
     }
 
     // A read of a SPANN collection that reads again ends with the error of its new plan when that plan fails, and asks for
-    // it once: distributed Chroma retries a new plan that fails, so that a read of a collection deleted meanwhile, whose
-    // new plan answers NotFound, reads again there without end.
+    // it once, so that a read of a collection deleted meanwhile, whose new plan answers NotFound, ends with NotFound.
     #[tokio::test]
     async fn a_spann_read_ends_with_the_error_of_a_new_plan_that_fails() {
         use crate::executor::local::FAIL_BEFORE_FILES;
@@ -10183,7 +10168,7 @@ mod tests {
     }
 
     // An opening after a write on a damaged root fails, which only goes to the log, and the read answers an error, as it
-    // did without the opening.
+    // does without the opening.
     #[test]
     fn an_opening_after_a_write_on_a_damaged_root_fails_and_the_read_errs() {
         on_a_large_stack(
@@ -10588,9 +10573,9 @@ mod tests {
     }
 
     // The deletion of a SPANN collection looks for its segments in the folder of that collection only: a walk of the
-    // folders of every collection for each segment made a deletion of a database go over them once for each segment.
-    // Here the folder of another SPANN collection holds a folder with the name of a segment of the deleted one, which
-    // such a walk removes.
+    // folders of every collection for each segment would make a deletion of a database go over them once for each
+    // segment. Here the folder of another SPANN collection holds a folder with the name of a segment of the deleted
+    // one, which such a walk removes.
     #[tokio::test]
     async fn a_spann_deletion_looks_only_in_the_folder_of_its_collection() {
         let root = tempfile::tempdir().unwrap();
@@ -13054,8 +13039,8 @@ mod tests {
 
     // A query with a filter while an add has been committed to SQLite and not yet applied to the index, on a data folder
     // in each journal mode, with an index that saves every 2 records: the query finds the new record without waiting for
-    // the index. In journal_mode delete a read that waited with its snapshot open held the save of the index, which
-    // writes to SQLite, up to the busy timeout of 1000 s.
+    // the index. In journal_mode delete, a read that waits with its snapshot open would hold the save of the index,
+    // which writes to SQLite, up to the busy timeout.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_query_with_a_filter_finds_a_record_not_yet_in_the_index_without_waiting() {
         for journal_mode in [

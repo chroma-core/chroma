@@ -120,7 +120,7 @@ A client that needs to know which server it talks to reads `GET /api/v2/pre-flig
 {"max_batch_size": 5461, "supports_base64_encoding": true, "server": {"name": "Chroma", "version": "1.4.4", "features": ["sparse_vector_index", "bm25", "search", "fork", "api_keys", "indexing_status", "attached_functions", "spann", "conditional_transactions"]}}
 ```
 
-`features` lists these features that the single node of Chroma 1.5.9 does not have:
+`features` lists the features that the single node has beyond Chroma 1.5.9:
 
 - `sparse_vector_index`: sparse vector indexes in the schema of a collection;
 - `bm25`: sparse indexes with BM25 scoring;

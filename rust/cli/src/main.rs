@@ -3,8 +3,7 @@
 use chroma_cli::chroma_cli;
 use std::env;
 
-// jemalloc, as the workers of distributed Chroma: with the allocator of glibc the memory of the server keeps growing
-// under a sustained load.
+// jemalloc, as the workers of distributed Chroma, which gives memory back to the system.
 #[cfg(not(target_env = "msvc"))]
 use tikv_jemallocator::Jemalloc;
 

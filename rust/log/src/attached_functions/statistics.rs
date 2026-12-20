@@ -1,6 +1,5 @@
-// Copy of rust/worker/src/execution/functions/statistics.rs of distributed Chroma at commit 1cc7c750, for the single
-// node: the output collection read through OutputRecords (see mod.rs); its test of a whole compaction of the worker
-// is not copied.
+// rust/worker/src/execution/functions/statistics.rs of distributed Chroma, for the single node: the output collection
+// read through OutputRecords (see mod.rs). Its test of a whole compaction of the worker stays with the worker.
 //! This implements a statistics module that returns the token frequency of metadata.
 //!
 //! The core idea is the following: For each key-value pair associated with a record, aggregate so

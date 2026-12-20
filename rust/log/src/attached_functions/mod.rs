@@ -1,9 +1,11 @@
-//! The synchronous attached functions of distributed Chroma, for the single node: record_counter, statistics and
-//! revision_history. Copies of the worker of distributed Chroma at commit 1cc7c750, to realign with it:
+//! The attached functions of distributed Chroma, for the single node: the synchronous record_counter, statistics and
+//! revision_history, and the asynchronous ones. They follow the worker of distributed Chroma:
 //! - this file: rust/worker/src/execution/operators/execute_task.rs (the trait, HydratedInputBatch, the counter and the
 //!   choice of the executor);
 //! - statistics.rs: rust/worker/src/execution/functions/statistics.rs;
-//! - revision_history.rs: rust/worker/src/execution/functions/revision_history.rs.
+//! - revision_history.rs: rust/worker/src/execution/functions/revision_history.rs;
+//! - count_to_file_async.rs: rust/worker/src/execution/functions/count_to_file_async.rs;
+//! - run.rs: how a compaction of the worker runs them.
 //!
 //! The one difference: the worker reads the output collection through its record segment (a blockfile
 //! RecordSegmentReaderShard), which the output collection of the single node has not; the executors read it here

@@ -960,8 +960,8 @@ class DefaultEmbeddingFunction(EmbeddingFunction[Documents]):
     """Default embedding function that delegates to ONNXMiniLM_L6_V2."""
 
     # One ONNXMiniLM_L6_V2 for each process, kept as SentenceTransformerEmbeddingFunction
-    # keeps its models: a new one at every call loaded the model and started an ONNX
-    # session again. By process id, so that a child of fork() does not use the session
+    # keeps its models, so that a call does not load the model and start an ONNX session
+    # again. By process id, so that a child of fork() does not use the session
     # of its parent.
     models: Dict[int, "EmbeddingFunction[Documents]"] = {}
 

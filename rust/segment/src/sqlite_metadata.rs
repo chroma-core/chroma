@@ -815,7 +815,7 @@ impl SqliteMetadataWriter {
 }
 
 /// Whether the sparse index of a key weights queries by IDF (BM25): the setting of the key, else the default, as the
-/// sparse KNN of distributed Chroma reads it (rust/worker/src/execution/orchestration/sparse_knn.rs:220-240).
+/// sparse KNN of distributed Chroma reads it (rust/worker/src/execution/orchestration/sparse_knn.rs).
 pub fn sparse_bm25_enabled(schema: &Schema, key: &str) -> bool {
     schema
         .keys
@@ -1518,9 +1518,9 @@ impl SqliteMetadataReader {
             }
         }
         // The rows of the selection go only now, after the last query of the get: every query of the get runs on one
-        // connection, and the memory of those rows, freed before the next query, went back to the thread of that
-        // connection just before its first large allocation, which then had malloc merge it all (in a cold get, the copy
-        // of the text of the query of the arrays). Freed here, the next get takes it again.
+        // connection, and the memory of those rows, freed before the next query, would go back to the thread of that
+        // connection just before its first large allocation, which would then have malloc merge it all (in a cold get,
+        // the copy of the text of the query of the arrays). Freed here, the next get takes it again.
         #[cfg(test)]
         ROWS_AFTER_LAST_QUERY
             .lock()
@@ -1551,7 +1551,7 @@ impl SqliteMetadataReader {
         })
     }
     /// The Search of single-node Chroma, run as distributed Chroma runs it once a collection is compacted
-    /// (rust/worker/src/server.rs:681-851 and the operators chained by rust/worker/src/execution/orchestration/rank.rs):
+    /// (rust/worker/src/server.rs and the operators chained by rust/worker/src/execution/orchestration/rank.rs):
     /// the filter, one KNN for each leaf of the rank expression (dense from the local HNSW index, sparse from SQLite),
     /// then rank, group by, limit and select. Every SQLite read of the request shares one snapshot.
     pub async fn search(
@@ -1933,8 +1933,8 @@ impl SqliteMetadataReader {
         Ok(records)
     }
 
-    /// The query of a BM25 key weighted as distributed Chroma does (rust/worker/src/execution/operators/idf.rs:84-89,
-    /// 208-231): every weight times ln_1p((n - n_t + 0.5) / (n_t + 0.5)), in f32, where n is the number of records of
+    /// The query of a BM25 key weighted as distributed Chroma does (rust/worker/src/execution/operators/idf.rs): every
+    /// weight times ln_1p((n - n_t + 0.5) / (n_t + 0.5)), in f32, where n is the number of records of
     /// the collection and n_t the number of records whose vector of the key has the dimension, at most n.
     async fn idf_scaled_query(
         conn: &mut sqlx::SqliteConnection,
@@ -2268,10 +2268,10 @@ async fn stop_get(segment: &chroma_types::SegmentUuid) {
 }
 
 // Whether a segment has sparse metadata, asked once per apply_logs inside the write transaction. CROSS JOIN keeps the
-// sparse table as the outer loop: with JOIN, SQLite walked every embedding of the segment through its index on
-// segment_id and looked each one up in the sparse table, empty or not, so every write walked all the embeddings of the
-// segment, longer as the collection grew. Now the walk is bounded by the sparse rows, and a segment that has some
-// answers at its first.
+// sparse table as the outer loop: with JOIN, SQLite can walk every embedding of the segment through its index on
+// segment_id and look each one up in the sparse table, empty or not, so that every write walks all the embeddings of
+// the segment, longer as the collection grows. With CROSS JOIN the walk is bounded by the sparse rows, and a segment
+// that has some answers at its first.
 pub(crate) const SPARSE_PRESENCE_QUERY: &str = "SELECT EXISTS(SELECT 1 FROM embedding_metadata_sparse AS sparse CROSS JOIN embeddings ON embeddings.id = sparse.id WHERE embeddings.segment_id = ?)";
 
 #[cfg(test)]
@@ -3860,8 +3860,8 @@ mod tests {
     }
 
     // A get keeps the rows of its selection until after its last query: its queries run on one connection, and rows freed
-    // before the next query had malloc merge their memory at the first large allocation of that query, on the same
-    // thread, a large cost in a cold get of many records.
+    // before the next query would have malloc merge their memory at the first large allocation of that query, on the
+    // same thread, a large cost in a cold get of many records.
     #[tokio::test]
     async fn test_get_keeps_its_selection_until_its_last_query() {
         let logs = (1..=3)

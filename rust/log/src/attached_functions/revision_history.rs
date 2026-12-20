@@ -1,5 +1,5 @@
-// Copy of rust/worker/src/execution/functions/revision_history.rs of distributed Chroma at commit 1cc7c750, for the
-// single node: the output collection read through OutputRecords (see mod.rs).
+// rust/worker/src/execution/functions/revision_history.rs of distributed Chroma, for the single node: the output
+// collection read through OutputRecords (see mod.rs).
 //! # Revision History Function
 //!
 //! Archives every version of a record into a lightweight output collection (expected to have no vector/metadata

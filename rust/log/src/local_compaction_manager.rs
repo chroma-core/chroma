@@ -54,8 +54,7 @@ pub struct LocalCompactionManagerConfig {
     pub min_compaction_size: usize,
     /// The records of the log that one flush writes at most: 50,000 on the single node, where a flush of the timer that
     /// takes them all is followed by the next at once; the compactor of distributed Chroma takes 10,000
-    /// (rust/worker/chroma_config.yaml), which drain the log of the single node too slowly under a continuous write
-    /// load.
+    /// (rust/worker/chroma_config.yaml).
     #[serde(default = "LocalCompactionManagerConfig::default_max_compaction_size")]
     pub max_compaction_size: usize,
     /// The records of a partition of a flush, at least: the records of an id, or of a document when the collection groups
@@ -71,9 +70,8 @@ pub struct LocalCompactionManagerConfig {
     #[serde(default = "LocalCompactionManagerConfig::default_timeout_us")]
     pub timeout_us: u64,
     /// How long a stop waits for the work that runs out of the actor, the SPANN flushes, and then for the connections
-    /// of SQLite, before it closes the database anyway: 30 s, the default terminationGracePeriodSeconds of Kubernetes,
-    /// which is what bounds the stop of the components of distributed Chroma, as neither the single node nor
-    /// distributed Chroma has a setting of its own.
+    /// of SQLite, before it closes the database anyway: by default 30 s, the default terminationGracePeriodSeconds of
+    /// Kubernetes, which is what bounds the stop of the components of distributed Chroma.
     #[serde(default = "LocalCompactionManagerConfig::default_shutdown_grace_sec")]
     pub shutdown_grace_sec: u64,
     /// How often the log of a collection that conditional transactions use is purged, as gc_interval_mins (120) of the
@@ -1452,7 +1450,7 @@ impl LocalCompactionManager {
             .is_ok()
     }
 
-    // What a flush needs, out of the actor.
+    // What the attached functions of a flush need, out of the actor.
     fn function_runner(&self) -> FunctionRunner {
         FunctionRunner {
             log: self.log.clone(),

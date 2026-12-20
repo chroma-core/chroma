@@ -1,6 +1,6 @@
 // The run of the synchronous attached functions on the single node, as the attached function workflow of a compaction
 // of distributed Chroma (rust/worker/src/execution/orchestration/compact.rs, run_attached_function_workflow and
-// run_backfill_attached_function_workflow, and attached_function_orchestrator.rs, at 1cc7c750):
+// run_backfill_attached_function_workflow, and attached_function_orchestrator.rs):
 // - a function runs on the records of each apply of the log of its input collection, materialized against the state of
 //   those records before the apply, as the worker materializes them against the record segment before its compaction;
 //   the single node writes that state into a record segment in memory and calls materialize_logs and hydrate of the

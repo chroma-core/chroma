@@ -692,59 +692,6 @@ async fn a_spann_search_of_a_collection_with_a_dimension_and_no_files_answers_no
     }
 }
 
-// The time of the searches in two moments and in one snapshot, on the same collection of 2000 records: run by hand, in
-// release (cargo test --release ... -- --ignored --nocapture). For each search, 20 rounds of one run of each, the
-// first of the two in turn; it prints the median, the lowest and the highest of each, in ms, and in how many rounds the
-// search in two moments was faster.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "a measure of the time of the searches, run by hand in release"]
-async fn spann_search_times_in_two_moments_and_in_one_snapshot() {
-    let root = tempfile::tempdir().unwrap();
-    let mut frontend = frontend_with_spann(root.path(), true).await;
-    let mut numbers = Numbers(0x5eed_1234_abcd_ef01);
-    let collection_id = collection_to_search(&mut frontend, &mut numbers, 2000, false).await;
-    for (name, payload) in searches(&mut numbers) {
-        let mut two_moments = Vec::new();
-        let mut one_snapshot = Vec::new();
-        let mut faster = 0;
-        for round in 0..20 {
-            // The time of the search in two moments, then of the search in one snapshot.
-            let mut took = [0.0; 2];
-            let order = if round % 2 == 0 {
-                [false, true]
-            } else {
-                [true, false]
-            };
-            for in_one_snapshot in order {
-                let start = std::time::Instant::now();
-                search_with(
-                    &mut frontend,
-                    collection_id,
-                    payload.clone(),
-                    in_one_snapshot,
-                )
-                .await
-                .unwrap();
-                took[in_one_snapshot as usize] = start.elapsed().as_secs_f64() * 1000.0;
-            }
-            if took[0] < took[1] {
-                faster += 1;
-            }
-            two_moments.push(took[0]);
-            one_snapshot.push(took[1]);
-        }
-        let spread = |mut times: Vec<f64>| {
-            times.sort_by(|a, b| a.total_cmp(b));
-            (times[times.len() / 2], times[0], times[times.len() - 1])
-        };
-        let (two, two_lowest, two_highest) = spread(two_moments);
-        let (one, one_lowest, one_highest) = spread(one_snapshot);
-        let two = format!("in two moments {two:.2} ms ({two_lowest:.2}-{two_highest:.2})");
-        let one = format!("in one snapshot {one:.2} ms ({one_lowest:.2}-{one_highest:.2})");
-        println!("{name}: {two}, {one}, the two moments faster in {faster} of 20 rounds");
-    }
-}
-
 // The same searches on a SPANN collection whose last add, delete and upsert are in the log after its last flush answer
 // the same in one snapshot as in two moments, and the same before the flush of that log as after it: the reads merge the
 // log as the files hold it once flushed. None of them answers nothing.

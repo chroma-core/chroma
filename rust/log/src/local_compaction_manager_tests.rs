@@ -1977,8 +1977,8 @@ fn partition_ids(partition: &Chunk<LogRecord>) -> Vec<String> {
         .collect()
 }
 
-// The partitions follow the first record of each id in the log, whatever the hashes of the ids:
-// with the order of a HashMap, as distributed Chroma, this fails.
+// The partitions follow the first record of each id in the log, whatever the hashes of the ids, so that the same log
+// always gives the same partitions.
 #[test]
 fn partitions_follow_the_order_of_the_log() {
     let ids: Vec<String> = (0..1000).map(|i| format!("id{i}")).collect();

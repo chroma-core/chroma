@@ -4474,9 +4474,8 @@ mod tests {
         });
     }
 
-    // On vectors around centres, as embeddings are, the writer of distributed Chroma with its default configuration
-    // keeps postings of tens of records: 5,000 records around 100 centres leave fewer than 1 head for 10 records. On
-    // uniform random vectors it makes about 1 head for 2 records, which slows every write of a SPANN collection down.
+    // On vectors around centers, as embeddings are, the writer of distributed Chroma with its default configuration
+    // keeps postings of tens of records: 5,000 records around 100 centers leave fewer than 1 head for 10 records.
     #[test]
     fn clustered_vectors_keep_few_heads() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -4525,12 +4524,12 @@ mod tests {
             .await
             .unwrap();
             let mut rng = rand::thread_rng();
-            let centres: Vec<Vec<f32>> = (0..100)
+            let centers: Vec<Vec<f32>> = (0..100)
                 .map(|_| (0..64).map(|_| rng.gen::<f32>()).collect())
                 .collect();
             for id in 1..=5000u32 {
-                let centre = &centres[rng.gen_range(0..100)];
-                let embedding: Vec<f32> = centre
+                let center = &centers[rng.gen_range(0..100)];
+                let embedding: Vec<f32> = center
                     .iter()
                     .map(|x| x + (rng.gen::<f32>() - 0.5) * 0.17)
                     .collect();

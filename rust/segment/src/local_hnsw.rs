@@ -723,7 +723,8 @@ impl<'a> LocalHnswRead<'a> {
     ) -> Result<LocalHnswView<'a>, LocalHnswSegmentReaderError> {
         let position = self.guard.last_seen_seq_id;
         let dimensionality = self.guard.index.dimensionality() as usize;
-        // For each record of the tail: whether it exists, and the vector the tail set, if any.
+        // For each record of the tail: whether it exists, the vector the tail set, if any, and whether the tail changed
+        // it.
         let mut records: HashMap<&str, (bool, Option<&[f32]>, bool)> = HashMap::new();
         for log in tail {
             if log.log_offset <= position as i64 {
@@ -1151,7 +1152,7 @@ impl IndexShared {
 
 // One save at a time writes the files of a local HNSW index, and nothing reads them meanwhile. A save takes its journal
 // under the write lock of the index and writes the files in the background (Save::write), so that reads and writes do not
-// wait for the disk: the lock of the index no longer covers the files, this one does. A load, a close, a deletion and the
+// wait for the disk: the lock of the index does not cover the files, this one does. A load, a close, a deletion and the
 // inspection before a purge of the log take it before the lock of the index, as the save does. Keyed by the folder of the
 // index: an instance evicted from the cache and the one loaded after it are two instances of the same files.
 static FILES: std::sync::LazyLock<
@@ -1976,7 +1977,7 @@ fn take_save(
             .is_ok_and(|current| current == previous.fingerprint)
     });
     // The ID map goes in the journal of the save of the native files, as the compaction of distributed Chroma
-    // publishes its files whole or not at all: a kill between the files and the map left the files of one save
+    // publishes its files whole or not at all: a kill between the files and the map would leave the files of one save
     // with the map of the save before, ids on labels the files had deleted and labels no id had.
     let mut id_map = Vec::new();
     serde_pickle::to_writer(&mut id_map, &guard.id_map, SerOptions::new())?;
@@ -2107,8 +2108,8 @@ impl Save {
 }
 
 // The files of a save of the index written now, before it returns, under the write lock, the position in SQLite left
-// where it was: for the tests that need the files of a save before they go on, as persist did before the saves in the
-// background. No save of the index may write its files meanwhile.
+// where it was: for the tests that need the files of a save before they go on. No save of the index may write its files
+// meanwhile.
 #[cfg(test)]
 async fn persist(
     mut guard: tokio::sync::RwLockWriteGuard<'_, Inner>,

@@ -1,6 +1,6 @@
-// Copy of rust/worker/src/execution/functions/count_to_file_async.rs of distributed Chroma at commit 1cc7c750, for the
-// single node: the output collection read through OutputRecords (see mod.rs). Its storage is that of the single node:
-// its data folder by default, S3 when configured.
+// rust/worker/src/execution/functions/count_to_file_async.rs of distributed Chroma, for the single node: the output
+// collection read through OutputRecords (see mod.rs). Its storage is that of the single node: its data folder by
+// default, S3 when configured.
 use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;

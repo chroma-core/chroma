@@ -514,9 +514,8 @@ mod tests {
     }
 
     // Updates of vectors, one after the other, must leave every element reachable: a query for all of them, which
-    // explores the whole graph from its entry point, returns all of them. With the updatePoint of hnswlib at e6db8c2, an
-    // update could drop a link from a list that had room for it, and rounds 70 and 151 left elements that no query
-    // reaches.
+    // explores the whole graph from its entry point, returns all of them. An update that drops a link from a list that
+    // has room for it can leave elements that no query reaches.
     #[test]
     fn updates_of_vectors_keep_every_element_reachable() {
         let mut lost = Vec::new();

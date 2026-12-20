@@ -596,7 +596,6 @@ async fn a_save_cut_before_its_pickle_leaves_no_deleted_slots() {
     );
 }
 
-// A record deleted and added again after the last pickle, in a save cut before its pickle: the replay adds it again,
 // A record deleted after the last pickle, in a save cut before its pickle, and added again after the save: the replay
 // adds it again, though the native files hold its old label as deleted and the pickle still maps the record to it.
 #[tokio::test]

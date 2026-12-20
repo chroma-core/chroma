@@ -498,7 +498,6 @@ async fn parallel_reads_during_writes_and_flushes_answer_as_the_reference_impl()
             parallel_reads > 0,
             "seed {seed}: no read ran during the writes"
         );
-        println!("seed {seed}: {parallel_reads} parallel reads");
     }
 }
 

@@ -168,7 +168,7 @@ impl Configurable<SqliteDBConfig, SqliteCreationError> for SqliteDb {
             .pragma("case_sensitive_like", "ON")
             // Each connection keeps a page cache of its own (.cargo/config.toml), of the 2000 KiB of SQLite: a connection
             // takes memory for a page when it reads it and keeps it, so the pool of up to 10 connections holds up to about
-            // 20000 KiB of pages. A get that reads more than its 483 pages of 4 KiB reads the rest again from the file.
+            // 20000 KiB of pages. A get that reads more pages than its cache holds reads the rest again from the file.
             .pragma("cache_size", "-2000")
             .busy_timeout(Duration::from_secs(1000))
             .with_regexp();
@@ -179,8 +179,8 @@ impl Configurable<SqliteDBConfig, SqliteCreationError> for SqliteDb {
             }
             // A database copied in just before the start (a restore with cp) can still be only in the page cache. In WAL
             // the writes go to the log and the database file is not written again until a checkpoint, so a power cut
-            // after the start loses it, with every collection; with a rollback journal each write rewrote
-            // and synced it. The files there are and their folder are synced at the open.
+            // after the start loses it, with every collection; with a rollback journal each write rewrites and syncs
+            // it. The files there are and their folder are synced at the open.
             sync_existing(path).await?;
             let journal_mode = match config.journal_mode {
                 JournalMode::Wal => SqliteJournalMode::Wal,
