@@ -228,7 +228,7 @@ mod tests {
     }
 
     // The pre-flight checks declare the attached functions always, and the conditional transactions while
-    // enable_transactions is on, as by default.
+    // enable_transactions is on, as in the default configuration of the single node.
     #[test]
     fn the_server_declares_its_transactions_and_attached_functions() {
         let mut config = FrontendServerConfig::single_node_default();

@@ -59,7 +59,7 @@ An environment variable also sets the option: `CHROMA_EXECUTOR__LOCAL__SPANN=fal
 
 ## Conditional transactions
 
-The conditional transactions of distributed Chroma work on the single node, on by default as on Chroma Cloud, with the same API and, except for the differences below, the same answers as Chroma Cloud: `collection.conditional()` reads records, buffers writes, and commits them only if no record it read or writes changed after its reads; otherwise the commit fails with `ConditionalWriteConflictError` (409), and the client retries with a new transaction. They work over HTTP and in process, with the Rust bindings.
+The conditional transactions of distributed Chroma work on the single node, on in its configurations (`chroma run`, the Docker image and the Python client) as on Chroma Cloud, with the same API and, except for the differences below, the same answers as Chroma Cloud: `collection.conditional()` reads records, buffers writes, and commits them only if no record it read or writes changed after its reads; otherwise the commit fails with `ConditionalWriteConflictError` (409), and the client retries with a new transaction. They work over HTTP and in process, with the Rust bindings.
 
 Reads and writes outside a transaction do not look at the log, and a collection that never uses them works as without transactions. To turn them off:
 
@@ -68,7 +68,7 @@ enable_transactions: false
 enable_log_scouting: false
 ```
 
-With environment variables, `CHROMA_ENABLE_TRANSACTIONS=false` and `CHROMA_ENABLE_LOG_SCOUTING=false`.
+With environment variables, `CHROMA_ENABLE_TRANSACTIONS=false` and `CHROMA_ENABLE_LOG_SCOUTING=false`. A configuration file of your own turns them on with `enable_transactions: true` and `enable_log_scouting: true`; without them they are off, as in distributed Chroma.
 
 A commit checks the records written after its reads in the log of the collection. From its first conditional read or write, a collection keeps them for `log: sqlite: purge_cutoff_time_seconds` after they are written, by default 43,200 (12 hours), as distributed Chroma keeps its log, and purges them every `local_compaction_manager: purge_interval_sec`, by default 7,200 (2 hours). A collection that has used no transaction for that long, or since the server started, purges what it applied at once. A lower cutoff keeps the database file smaller.
 
@@ -130,6 +130,6 @@ A client that needs to know which server it talks to reads `GET /api/v2/pre-flig
 - `indexing_status`: the indexing status of a collection. Distributed Chroma counts the operations of its log; the single node counts the records, so 3 adds and then 2 deletes count 1 and not 5. An HNSW collection has nothing waiting; a SPANN collection reports the records of its last flush as indexed and the operations of its log after it as not indexed;
 - `attached_functions`: the attached functions of distributed Chroma;
 - `spann`: SPANN indexes for the collections that ask for them, as on distributed Chroma; absent with `executor: local: spann: false`;
-- `conditional_transactions`: the conditional transactions of distributed Chroma; absent with `enable_transactions: false`.
+- `conditional_transactions`: the conditional transactions of distributed Chroma; present while `enable_transactions` is on.
 
 With [API keys](mintlify/guides/deploy/client-server-mode.mdx), only a request with a valid key gets the block. Chroma 1.5.9 and distributed Chroma do not send the block, and clients that do not read it ignore it. `GET /api/v2/version` still answers `1.0.0`.

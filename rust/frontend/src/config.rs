@@ -115,8 +115,9 @@ impl FrontendConfig {
             tenants_with_maxscore_enabled: vec![],
             tenants_with_token_bitmap_fts_enabled: vec![],
             tenants_with_transactions_enabled: vec![],
-            enable_log_scouting: default_enable_log_scouting(),
-            enable_transactions: default_enable_transactions(),
+            // The single node takes conditional transactions: only a conditional read looks at the log.
+            enable_log_scouting: true,
+            enable_transactions: true,
         }
     }
 }
@@ -149,16 +150,15 @@ fn default_enable_schema() -> bool {
     true
 }
 
-// The conditional transactions are on by default on the single node, as on Chroma Cloud, where distributed Chroma
-// has them off unless its configuration turns them on (its sample configurations set both options): on the single node
-// only a conditional read looks at the log, so the others cost nothing. The configurations of distributed Chroma here set
-// both.
+// Off unless a configuration turns them on. The configurations of the single node do (sample_configs/single_node.yaml
+// and docker_single_node.yaml, FrontendConfig::sqlite_in_memory and the Python bindings): there only a conditional
+// read looks at the log.
 fn default_enable_log_scouting() -> bool {
-    true
+    false
 }
 
 fn default_enable_transactions() -> bool {
-    true
+    false
 }
 
 pub fn default_min_records_for_invocation() -> u64 {
@@ -427,6 +427,29 @@ mod tests {
         assert!(config.frontend.enable_transactions);
         assert!(config.frontend.enable_log_scouting);
         assert!(config.frontend.tenants_with_transactions_enabled.is_empty());
+    }
+
+    // Conditional transactions are off unless a configuration turns them on, as in distributed Chroma; the
+    // configurations of the single node turn them on.
+    #[test]
+    fn conditional_transactions_are_on_where_a_configuration_turns_them_on() {
+        use figment::providers::{Format, Yaml};
+        let without: FrontendServerConfig =
+            figment::Figment::from(Yaml::string("persist_path: \"./chroma\"\n"))
+                .extract()
+                .unwrap();
+        assert!(!without.frontend.enable_transactions);
+        assert!(!without.frontend.enable_log_scouting);
+        for config in [
+            FrontendServerConfig::single_node_default(),
+            FrontendServerConfig::load_from_path("sample_configs/docker_single_node.yaml"),
+            FrontendServerConfig::load_from_path("sample_configs/single_node_full.yaml"),
+        ] {
+            assert!(config.frontend.enable_transactions);
+            assert!(config.frontend.enable_log_scouting);
+        }
+        let in_memory = crate::config::FrontendConfig::sqlite_in_memory();
+        assert!(in_memory.enable_transactions && in_memory.enable_log_scouting);
     }
 
     #[test]

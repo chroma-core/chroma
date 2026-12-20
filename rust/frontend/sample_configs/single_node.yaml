@@ -1,1 +1,3 @@
 persist_path: "./chroma"
+enable_transactions: true
+enable_log_scouting: true

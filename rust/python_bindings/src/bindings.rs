@@ -538,7 +538,7 @@ impl Bindings {
             tenants_with_maxscore_enabled: vec![],
             tenants_with_token_bitmap_fts_enabled: vec![],
             tenants_with_transactions_enabled: vec![],
-            // On by default on the single node, as the server: see default_enable_transactions.
+            // The single node takes conditional transactions, as its server does (sample_configs/single_node.yaml).
             enable_log_scouting: true,
             enable_transactions: true,
         };
