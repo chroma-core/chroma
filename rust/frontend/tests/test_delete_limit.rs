@@ -281,6 +281,53 @@ async fn test_delete_by_ids_without_limit() {
 }
 
 #[tokio::test]
+async fn test_delete_by_ids_only_counts_existing() {
+    let (mut frontend, collection) = setup().await;
+    add_records(&mut frontend, &collection, vec!["a", "b"], None).await;
+    assert_eq!(count(&mut frontend, &collection).await, 2);
+
+    // "ghost" does not exist: only "b" was actually deleted.
+    let response = frontend
+        .delete(
+            DeleteCollectionRecordsRequest::try_new(
+                collection.tenant.clone(),
+                collection.database.clone(),
+                collection.collection_id,
+                Some(vec!["b".to_string(), "ghost".to_string()]),
+                None,
+                None,
+            )
+            .unwrap(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.deleted, 1);
+    assert_eq!(count(&mut frontend, &collection).await, 1);
+
+    // Nothing matches: deleted must be 0, not the number of IDs passed.
+    let response = frontend
+        .delete(
+            DeleteCollectionRecordsRequest::try_new(
+                collection.tenant.clone(),
+                collection.database.clone(),
+                collection.collection_id,
+                Some(vec!["ghost-again".to_string()]),
+                None,
+                None,
+            )
+            .unwrap(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.deleted, 0);
+    assert_eq!(count(&mut frontend, &collection).await, 1);
+}
+
+#[tokio::test]
 async fn test_delete_by_where_with_limit_loop() {
     let (mut frontend, collection) = setup().await;
 
