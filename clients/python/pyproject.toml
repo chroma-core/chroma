@@ -15,8 +15,7 @@ classifiers = [
 ]
 dependencies = [
   'numpy >= 1.22.5',
-  'opentelemetry-api>=1.45.2; python_version >= "3.10"',
-  'opentelemetry-api>=1.2.0; python_version < "3.10"',
+  'opentelemetry-api>=1.2.0',
   'opentelemetry-exporter-otlp-proto-grpc>=1.2.0',
   'opentelemetry-sdk>=1.2.0',
   'overrides >= 7.3.1',
