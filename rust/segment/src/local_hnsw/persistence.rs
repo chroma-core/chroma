@@ -2,12 +2,77 @@
 use std::{
     collections::HashSet,
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     mem::size_of,
     path::Path,
 };
 
 use super::{IdMap, HNSW_HEADER_FILE, HNSW_INDEX_FILES, HNSW_PERSISTENCE_VERSION, METADATA_FILE};
+
+/// The files of a checkpoint changed between the two reads of their fingerprint around an inspection: it cannot be
+/// verified now. Network file systems such as SMB can report new attributes for files nobody wrote.
+#[derive(Debug)]
+pub struct CheckpointChanged;
+
+impl std::fmt::Display for CheckpointChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("checkpoint changed during inspection")
+    }
+}
+
+impl std::error::Error for CheckpointChanged {}
+
+pub(super) fn checkpoint_changed() -> io::Error {
+    io::Error::other(CheckpointChanged)
+}
+
+/// Whether a validation failed only because the checkpoint changed while it was inspected.
+pub fn is_checkpoint_changed(err: &io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(|inner| inner.is::<CheckpointChanged>())
+}
+
+/// A save in the background writes the files of the checkpoint: they cannot be inspected now. The purge that asked waits
+/// for a later one, instead of holding the compactor, and with it the writes, until the save ends.
+#[derive(Debug)]
+pub struct SaveInFlight;
+
+impl std::fmt::Display for SaveInFlight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a save writes the checkpoint")
+    }
+}
+
+impl std::error::Error for SaveInFlight {}
+
+pub(crate) fn save_in_flight() -> io::Error {
+    io::Error::other(SaveInFlight)
+}
+
+/// Whether a validation was not made because a save in the background writes the files of the checkpoint.
+pub fn is_save_in_flight(err: &io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(|inner| inner.is::<SaveInFlight>())
+}
+
+/// Test hook: the checkpoint folder whose id map gets a new modification time between the inspection and the second
+/// read of the fingerprint, as a file system that reports attributes late.
+#[cfg(feature = "test-hooks")]
+pub static TOUCH_AFTER_INSPECTION: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+
+/// For tests: the folder that TOUCH_AFTER_INSPECTION names gets its attributes changed after each inspection of its
+/// files, that of a purge and that of a load, as a file system that reports attributes late.
+#[cfg(feature = "test-hooks")]
+pub(super) fn touch_after_inspection(path: &Path) -> io::Result<()> {
+    if TOUCH_AFTER_INSPECTION.lock().unwrap().as_deref() == Some(path) {
+        File::options()
+            .append(true)
+            .open(path.join(METADATA_FILE))?
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10))?;
+    }
+    Ok(())
+}
 
 // This is a change detector, not a content checksum. Unix identity and change
 // timestamps also detect replacement or edits that restore the modification time.
@@ -90,8 +155,10 @@ pub(crate) fn validate_checkpoint(path: &Path, watermark: u64) -> io::Result<Ver
         ));
     }
     validate_checkpoint_seq_id(inspection.checkpoint_seq_id, watermark)?;
+    #[cfg(feature = "test-hooks")]
+    touch_after_inspection(path)?;
     if before != CheckpointFingerprint::read(path)? {
-        return Err(io::Error::other("checkpoint changed during inspection"));
+        return Err(checkpoint_changed());
     }
     Ok(VerifiedCheckpoint {
         fingerprint: before,
@@ -131,6 +198,23 @@ fn u32_from(reader: &mut impl Read) -> io::Result<u32> {
     let mut bytes = [0; 4];
     reader.read_exact(&mut bytes)?;
     Ok(u32::from_ne_bytes(bytes))
+}
+
+// data_level0.bin is read in pieces of this size, not in the 8 KB of a BufReader: on a folder shared from another
+// system, such as a bind mount of Docker Desktop or a network file system, each read is a round trip. Pieces rather
+// than the whole file, as the purge also checks the checkpoint of an index that is loaded in memory.
+const DATA_LEVEL0_PIECE: usize = 8 << 20;
+
+/// The first `len` bytes of a file, read at once.
+fn read_whole(mut file: File, len: u64) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(len).map_err(|_| invalid())?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    bytes.resize(len, 0);
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Inspect the complete header, payload lengths, native labels and pickle maps.
@@ -260,16 +344,16 @@ fn validate_files_with_construction(
         return Err(invalid());
     }
     let dimensionality = vector_bytes / size_of::<f32>();
-    let mut data = BufReader::new(File::open(path.join("data_level0.bin"))?);
+    let data = File::open(path.join("data_level0.bin"))?;
     let lengths = File::open(path.join("length.bin"))?;
-    let mut links = BufReader::new(File::open(path.join("link_lists.bin"))?);
+    let links = File::open(path.join("link_lists.bin"))?;
     let data_bytes = elements.checked_mul(stride).ok_or_else(invalid)?;
     let length_bytes = elements.checked_mul(size_of::<f32>()).ok_or_else(invalid)?;
-    if data.get_ref().metadata()?.len() < data_bytes as u64
-        || lengths.metadata()?.len() < length_bytes as u64
+    if data.metadata()?.len() < data_bytes as u64 || lengths.metadata()?.len() < length_bytes as u64
     {
         return Err(invalid());
     }
+    let mut data = BufReader::with_capacity(data_bytes.min(DATA_LEVEL0_PIECE), data);
     if let Some(map) = metadata {
         if map.dimensionality.is_some_and(|dim| dim != dimensionality)
             || map.id_to_label.len() != map.label_to_id.len()
@@ -286,7 +370,14 @@ fn validate_files_with_construction(
         .checked_mul(4)
         .and_then(|n| n.checked_add(4))
         .ok_or_else(invalid)?;
-    let links_length = links.get_ref().metadata()?.len();
+    let links_length = links.metadata()?.len();
+    // In memory up to what the check below can read, a few bytes for each element: through a BufReader, each seek of
+    // the check of the upper levels would read it again.
+    let links_read = (max_level.max(0) as usize)
+        .saturating_mul(upper_level_bytes)
+        .saturating_add(4)
+        .saturating_mul(elements);
+    let mut links = Cursor::new(read_whole(links, links_length.min(links_read as u64))?);
     let mut labels = HashSet::new();
     let mut recovery_required = metadata.is_none() && elements != 0;
     let mut max_label = 0;

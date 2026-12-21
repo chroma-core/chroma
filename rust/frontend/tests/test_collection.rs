@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 use proptest_helpers::{
     frontend_reference::{FrontendReferenceState, FrontendReferenceStateMachine},
     frontend_under_test::FrontendUnderTest,

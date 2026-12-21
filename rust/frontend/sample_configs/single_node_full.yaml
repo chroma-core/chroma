@@ -16,7 +16,11 @@ cors_allow_origins: ["*"]
 # General settings #
 ####################
 persist_path: "./chroma"
+hnsw_min_save_interval_seconds: 0 # the shortest time between two saves of a local HNSW index; 0 saves at every sync_threshold
+spann_block_cache_mib: 256 # the limit, in MiB, of the memory that the cache of the blocks of the SPANN indexes holds
 allow_reset: false # defaults to false
+enable_transactions: true # conditional transactions; defaults to false
+enable_log_scouting: true # the reads of the log that conditional transactions need; defaults to false
 sqlitedb:
   hash_type: "md5" # or "sha256"
   migration_mode: "apply" # or "validate"

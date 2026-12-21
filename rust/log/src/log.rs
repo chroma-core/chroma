@@ -1,8 +1,8 @@
 use crate::grpc_log::{GrpcLog, GrpcPushLogsError, GrpcSealLogError, ScoutLogFragmentsResponse};
 use crate::in_memory_log::InMemoryLog;
-use crate::sqlite_log::SqliteLog;
+use crate::sqlite_log::{FunctionPosition, SqliteLog, SqlitePushLogsError};
 use crate::types::CollectionInfo;
-use chroma_api_types::CONDITIONAL_WRITE_CONFLICT_MESSAGE;
+use chroma_api_types::{StaleReadError, CONDITIONAL_WRITE_CONFLICT_MESSAGE};
 use chroma_error::{ChromaError, ErrorCodes};
 use chroma_memberlist::client_manager::ClientAssignmentError;
 use chroma_types::{
@@ -50,17 +50,21 @@ pub enum PushLogsError {
     /// Backoff due to write batching pressure.
     #[error("log is under write batching pressure; please backoff exponentially and retry")]
     Backoff,
-    /// Backoff because the log needs compaction.
+    /// Backoff because the log needs compaction, with the seconds after which the log of the single node expects to take
+    /// the write; the log service of distributed Chroma gives none.
     #[error(
         "log needs compaction before accepting more writes; please backoff exponentially and retry"
     )]
-    BackoffCompaction,
+    BackoffCompaction { retry_after: Option<u64> },
     /// Conditional writes are not supported by this log implementation.
     #[error("conditional writes are not supported by {0} log")]
     ConditionalWritesUnsupported(&'static str),
     /// The conditional write was rejected because the observed log state changed.
     #[error("conditional write conflict")]
     ConditionalWriteConflict,
+    /// The log can no longer check the conditional write: stale, as a read at its token.
+    #[error(transparent)]
+    StaleRead(#[from] StaleReadError),
     /// The record count cannot be represented by the log-service API.
     #[error("too many records in push_logs request: {0}")]
     RecordCountOutOfRange(usize),
@@ -69,15 +73,37 @@ pub enum PushLogsError {
     Other(Box<dyn ChromaError>),
 }
 
+// A log too full answers as the log service of distributed Chroma, through the frontend.
+fn push_error_of_sqlite(error: SqlitePushLogsError) -> PushLogsError {
+    match error {
+        SqlitePushLogsError::BackoffCompaction { retry_after } => {
+            PushLogsError::BackoffCompaction {
+                retry_after: Some(retry_after),
+            }
+        }
+        SqlitePushLogsError::ConditionalWriteConflict => PushLogsError::ConditionalWriteConflict,
+        SqlitePushLogsError::StaleRead(err) => PushLogsError::StaleRead(err),
+        other => PushLogsError::Other(Box::new(other)),
+    }
+}
+
 impl ChromaError for PushLogsError {
     fn code(&self) -> ErrorCodes {
         match self {
             PushLogsError::Backoff => ErrorCodes::ResourceExhausted,
-            PushLogsError::BackoffCompaction => ErrorCodes::ResourceExhausted,
+            PushLogsError::BackoffCompaction { .. } => ErrorCodes::ResourceExhausted,
             PushLogsError::ConditionalWritesUnsupported(_) => ErrorCodes::Unimplemented,
             PushLogsError::ConditionalWriteConflict => ErrorCodes::AlreadyExists,
+            PushLogsError::StaleRead(e) => e.code(),
             PushLogsError::RecordCountOutOfRange(_) => ErrorCodes::InvalidArgument,
             PushLogsError::Other(e) => e.code(),
+        }
+    }
+
+    fn retry_after(&self) -> Option<u64> {
+        match self {
+            PushLogsError::BackoffCompaction { retry_after } => *retry_after,
+            _ => None,
         }
     }
 }
@@ -86,7 +112,9 @@ impl From<GrpcPushLogsError> for PushLogsError {
     fn from(err: GrpcPushLogsError) -> Self {
         match err {
             GrpcPushLogsError::Backoff => PushLogsError::Backoff,
-            GrpcPushLogsError::BackoffCompaction => PushLogsError::BackoffCompaction,
+            GrpcPushLogsError::BackoffCompaction => {
+                PushLogsError::BackoffCompaction { retry_after: None }
+            }
             GrpcPushLogsError::FailedToPushLogs(status)
                 if status.code() == tonic::Code::Aborted
                     && status.message() == CONDITIONAL_WRITE_CONFLICT_MESSAGE =>
@@ -116,7 +144,7 @@ impl Log {
     }
 
     pub fn supports_conditional_transactions(&self) -> bool {
-        matches!(self, Log::Grpc(_))
+        matches!(self, Log::Grpc(_) | Log::Sqlite(_))
     }
 
     #[tracing::instrument(skip(self))]
@@ -243,15 +271,13 @@ impl Log {
             .map_err(|_| PushLogsError::RecordCountOutOfRange(records.len()))?;
         match self {
             Log::Sqlite(log) => {
-                if condition.is_some() {
-                    return Err(PushLogsError::ConditionalWritesUnsupported("sqlite"));
-                }
-                log.push_logs(collection_id, records)
+                let first_inserted_record_offset = log
+                    .push_logs_with_condition(collection_id, records, condition.as_ref())
                     .await
-                    .map_err(|e| PushLogsError::Other(Box::new(e)))?;
+                    .map_err(push_error_of_sqlite)?;
                 Ok(PushLogsResult {
                     record_count,
-                    first_inserted_record_offset: None,
+                    first_inserted_record_offset,
                 })
             }
             Log::Grpc(log) => log
@@ -265,6 +291,27 @@ impl Log {
                     unimplemented!()
                 }
             }
+        }
+    }
+
+    /// The output of a run of an attached function and the new position of the function, in one transaction of the log
+    /// of the single node: the only log whose runner writes the position of a function itself.
+    pub async fn push_output_of_function(
+        &mut self,
+        collection_id: CollectionUuid,
+        records: Vec<OperationRecord>,
+        position: FunctionPosition,
+    ) -> Result<(), PushLogsError> {
+        match self {
+            Log::Sqlite(log) => log
+                .push_output_of_function(collection_id, records, position)
+                .await
+                .map_err(push_error_of_sqlite),
+            Log::Grpc(_) | Log::InMemory(_) => Err(PushLogsError::Other(Box::new(
+                SqlitePushLogsError::Unimplemented(
+                    "the output of an attached function and its position in one write".to_string(),
+                ),
+            ))),
         }
     }
 

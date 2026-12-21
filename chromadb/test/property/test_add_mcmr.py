@@ -19,6 +19,11 @@ from chromadb.utils.batch_utils import create_batches
 from chromadb.api.client import AdminClient
 from chromadb.config import Settings
 
+pytestmark = pytest.mark.not_on_single_node(
+    "it needs two regions, servers at localhost:8000 and localhost:8001, as the multi-region topology of "
+    "distributed Chroma"
+)
+
 MIN_RECORDS_BETWEEN_COMPACTION_WAITS = 10
 
 

@@ -1,4 +1,6 @@
 import math
+
+import pytest
 from typing import Any, Dict, Optional, Set, Tuple, cast
 
 from hypothesis import given
@@ -14,6 +16,7 @@ from chromadb.test.property import strategies
 from chromadb.test.property.invariants import check_metadata
 from chromadb.test.conftest import (
     is_spann_disabled_mode,
+    spann_honored,
     multi_region_test,
     reset,
 )
@@ -648,7 +651,30 @@ def _assert_schema_indexes(
             ), f"Key '{key}' vector_index enabled mismatch: expected {expected_enabled}, got {actual_float_list.vector_index.enabled}"
 
 
+def _asks_for_spann(configuration: Any, schema: Any) -> bool:
+    """Whether the configuration or the schema of a new collection asks for SPANN: the single node gives it with a data
+    path, as distributed Chroma."""
+
+    def has_spann(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(
+                (key == "spann" and item is not None) or has_spann(item)
+                for key, item in value.items()
+            )
+        if isinstance(value, list):
+            return any(has_spann(item) for item in value)
+        return False
+
+    if configuration is not None and has_spann(dict(configuration)):
+        return True
+    return schema is not None and has_spann(schema.serialize_to_json())
+
+
 @multi_region_test
+@pytest.mark.not_on_single_node(
+    "in cluster mode it expects SPANN for every new collection; the default index of the single node is HNSW, "
+    "and the integration mode checks what it gives"
+)
 @given(
     name=strategies.collection_name(),
     optional_fields=strategies.metadata_configuration_schema_strategy(),
@@ -676,7 +702,9 @@ def test_vector_index_configuration_create_collection(
         check_metadata(metadata, collection.metadata)
 
     coll_config = collection.configuration
-    spann_active = not is_spann_disabled_mode
+    spann_active = not is_spann_disabled_mode or (
+        spann_honored(client) and _asks_for_spann(configuration, schema)
+    )
     active_key = "spann" if spann_active else "hnsw"
     inactive_key = "hnsw" if spann_active else "spann"
 

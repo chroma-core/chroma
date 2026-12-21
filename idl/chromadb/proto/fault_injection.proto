@@ -3,8 +3,6 @@ syntax = "proto3";
 package chroma;
 option go_package = "github.com/chroma-core/chroma/go/pkg/proto/faultspb";
 
-import "chromadb/proto/chroma.proto";
-
 message SelectFileLine {
   string file = 1;
   uint32 line = 2;

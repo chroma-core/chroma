@@ -1,4 +1,6 @@
-use crate::errors::{ChromaPyResult, InvalidDatabaseNameError, WrappedPyErr, WrappedUuidError};
+use crate::errors::{
+    ChromaPyError, ChromaPyResult, InvalidDatabaseNameError, WrappedPyErr, WrappedUuidError,
+};
 use chroma_api_types::{OccReadMode, OccReadToken};
 use chroma_cache::FoyerCacheConfig;
 use chroma_cli::chroma_cli;
@@ -13,12 +15,12 @@ use chroma_frontend::{
 };
 use chroma_log::{
     config::{LogConfig, SqliteLogConfig},
-    LocalCompactionManager,
+    LocalCompactionManager, PurgeLogsMessage,
 };
-use chroma_segment::local_segment_manager::LocalSegmentManagerConfig;
+use chroma_segment::local_segment_manager::{LocalSegmentManager, LocalSegmentManagerConfig};
 use chroma_sqlite::config::SqliteDBConfig;
 use chroma_sqlite::db::SqliteDb;
-use chroma_sysdb::{SqliteSysDbConfig, SysDbConfig};
+use chroma_sysdb::{SqliteSysDbConfig, SysDb, SysDbConfig};
 use chroma_system::{ComponentHandle, System};
 use chroma_types::{
     Collection, CollectionConfiguration, CollectionMetadataUpdate, ConditionalBufferedWrite,
@@ -46,8 +48,16 @@ pub(crate) struct Bindings {
     system: System,
     sqlite_db: SqliteDb,
     compactor_handle: ComponentHandle<LocalCompactionManager>,
+    // The manager as the registry keeps it, whose work out of the actor a close waits for.
+    compactor: LocalCompactionManager,
+    // The indexes and the catalog that _wait_for_hnsw_save reads.
+    segment_manager: LocalSegmentManager,
+    sysdb: SysDb,
     frontend: Frontend,
     closed: bool,
+    // The lock of the data folder: one program at a time, a server or an embedded client (chroma_frontend::folder_lock).
+    // Let go once the database is closed.
+    folder_lock: Option<chroma_frontend::folder_lock::FolderLock>,
 }
 
 #[pyclass]
@@ -442,13 +452,27 @@ pub fn cli(py: Python<'_>, py_args: Option<Vec<String>>) -> ChromaPyResult<()> {
 #[pymethods]
 impl Bindings {
     #[new]
-    #[pyo3(signature = (allow_reset, sqlite_db_config, hnsw_cache_size, persist_path=None))]
+    #[pyo3(signature = (allow_reset, sqlite_db_config, hnsw_cache_size, persist_path=None, hnsw_min_save_interval_seconds=None, spann_block_cache_mib=None))]
     pub fn py_new(
         allow_reset: bool,
         sqlite_db_config: SqliteDBConfig,
         hnsw_cache_size: usize,
         persist_path: Option<String>,
+        hnsw_min_save_interval_seconds: Option<u64>,
+        spann_block_cache_mib: Option<usize>,
+        py: Python<'_>,
     ) -> ChromaPyResult<Self> {
+        // Before the database opens: on a folder that another program holds, the client waits FOLDER_WAIT, then refuses.
+        // The wait lets the other threads of the program run.
+        let folder_lock = match persist_path.clone() {
+            Some(folder) => Some(py.allow_threads(move || {
+                chroma_frontend::folder_lock::lock_folder(
+                    std::path::Path::new(&folder),
+                    chroma_frontend::folder_lock::FOLDER_WAIT,
+                )
+            })?),
+            None => None,
+        };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _guard = runtime.enter();
         let system = System::new();
@@ -464,6 +488,8 @@ impl Bindings {
         let segment_manager_config = LocalSegmentManagerConfig {
             hnsw_index_pool_cache_config: cache_config,
             persist_path,
+            hnsw_min_save_interval_seconds,
+            spann_block_cache_mib,
         };
 
         // TODO: consume the log configuration from the input python
@@ -475,6 +501,9 @@ impl Bindings {
         let log_config = LogConfig::Sqlite(SqliteLogConfig {
             tenant_id: "default".to_string(),
             topic_namespace: "default".to_string(),
+            num_records_before_backpressure:
+                SqliteLogConfig::default_num_records_before_backpressure(),
+            purge_cutoff_time_seconds: SqliteLogConfig::default_purge_cutoff_time_seconds(),
         });
 
         let collection_cache_config = CollectionsWithSegmentsProviderConfig {
@@ -485,7 +514,7 @@ impl Bindings {
             cache_ttl_secs: 60,
         };
 
-        let executor_config = ExecutorConfig::Local(LocalExecutorConfig {});
+        let executor_config = ExecutorConfig::Local(LocalExecutorConfig::default());
 
         let knn_index = KnnIndex::Hnsw;
         let enable_schema = true;
@@ -498,6 +527,7 @@ impl Bindings {
             mcmr_sysdb: None,
             collections_with_segments_provider: collection_cache_config,
             log: log_config,
+            local_compaction_manager: Default::default(),
             executor: executor_config,
             default_knn_index: knn_index,
             tenants_to_migrate_immediately: vec![],
@@ -508,8 +538,9 @@ impl Bindings {
             tenants_with_maxscore_enabled: vec![],
             tenants_with_token_bitmap_fts_enabled: vec![],
             tenants_with_transactions_enabled: vec![],
-            enable_log_scouting: false,
-            enable_transactions: false,
+            // The single node takes conditional transactions, as its server does (sample_configs/single_node.yaml).
+            enable_log_scouting: true,
+            enable_transactions: true,
         };
 
         let frontend = runtime.block_on(async {
@@ -517,14 +548,21 @@ impl Bindings {
         })?;
         let sqlite_db = registry.get::<SqliteDb>()?;
         let compactor_handle = registry.get::<ComponentHandle<LocalCompactionManager>>()?;
+        let compactor = registry.get::<LocalCompactionManager>()?;
+        let segment_manager = registry.get::<LocalSegmentManager>()?;
+        let sysdb = registry.get::<SysDb>()?;
 
         Ok(Bindings {
             runtime,
             system,
             sqlite_db,
             compactor_handle,
+            compactor,
+            segment_manager,
+            sysdb,
             frontend,
             closed: false,
+            folder_lock,
         })
     }
 
@@ -680,11 +718,17 @@ impl Bindings {
         };
 
         let configuration = match configuration_json {
-            Some(c) => Some(InternalCollectionConfiguration::try_from_config(
-                c,
-                self.frontend.get_default_knn_index(),
-                metadata.clone(),
-            )?),
+            // A SPANN configuration gets SPANN where the executor has it, as from the server (create_collection of
+            // server.rs) and on distributed Chroma.
+            Some(c) => {
+                let c: CollectionConfiguration = c;
+                let knn_index = self.frontend.knn_index_for(c.spann.is_some());
+                Some(InternalCollectionConfiguration::try_from_config(
+                    c,
+                    knn_index,
+                    metadata.clone(),
+                )?)
+            }
             None => Some(InternalCollectionConfiguration::try_from_config(
                 CollectionConfiguration {
                     hnsw: None,
@@ -737,6 +781,169 @@ impl Bindings {
             .runtime
             .block_on(async { frontend.get_collection(request).await })?;
         Ok(collection)
+    }
+
+    #[pyo3(signature = (collection_id, new_name, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    fn fork_collection(
+        &self,
+        py: Python<'_>,
+        collection_id: String,
+        new_name: String,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<Collection> {
+        let collection_id = chroma_types::CollectionUuid(
+            uuid::Uuid::parse_str(&collection_id).map_err(WrappedUuidError)?,
+        );
+        let request = chroma_types::ForkCollectionRequest::try_new(
+            tenant,
+            database,
+            collection_id,
+            new_name,
+        )?;
+        let mut frontend = self.frontend.clone();
+        let collection = py.allow_threads(move || {
+            self.runtime
+                .block_on(async { frontend.fork_collection(request).await })
+        })?;
+        Ok(collection)
+    }
+
+    ////////////////////////////// Attached functions //////////////////////////////
+    // As the routes of the server (rust/frontend/src/server.rs): each returns the JSON of its HTTP response, which the
+    // Python client reads as the HTTP client reads it.
+
+    #[pyo3(signature = (collection_id, name, function_id, output_collection, params = None, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    #[allow(clippy::too_many_arguments)]
+    fn attach_function(
+        &self,
+        py: Python<'_>,
+        collection_id: String,
+        name: String,
+        function_id: String,
+        output_collection: String,
+        params: Option<String>,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<String> {
+        let database = attached_function_database(database)?;
+        let params: Option<serde_json::Value> = params
+            .map(|params| serde_json::from_str(&params))
+            .transpose()
+            .map_err(WrappedSerdeJsonError::SerdeJsonError)?;
+        let request: chroma_types::AttachFunctionRequest =
+            serde_json::from_value(serde_json::json!({
+                "name": name,
+                "function_id": function_id,
+                "output_collection": output_collection,
+                "params": params,
+            }))
+            .map_err(WrappedSerdeJsonError::SerdeJsonError)?;
+        let mut frontend = self.frontend.clone();
+        let response = py.allow_threads(move || {
+            self.runtime.block_on(async {
+                frontend
+                    .attach_function(tenant, database, collection_id, request)
+                    .await
+            })
+        })?;
+        Ok(serde_json::to_string(&response).map_err(WrappedSerdeJsonError::SerdeJsonError)?)
+    }
+
+    #[pyo3(signature = (collection_id, name, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    fn get_attached_function(
+        &self,
+        py: Python<'_>,
+        collection_id: String,
+        name: String,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<String> {
+        let database = attached_function_database(database)?;
+        let mut frontend = self.frontend.clone();
+        let attached_function = py.allow_threads(move || {
+            self.runtime.block_on(async {
+                frontend
+                    .get_attached_function(tenant, database, collection_id, name)
+                    .await
+            })
+        })?;
+        let response = chroma_types::GetAttachedFunctionResponse {
+            attached_function: chroma_types::AttachedFunctionApiResponse::from_attached_function(
+                attached_function,
+            )?,
+        };
+        Ok(serde_json::to_string(&response).map_err(WrappedSerdeJsonError::SerdeJsonError)?)
+    }
+
+    #[pyo3(signature = (collection_id, name, input_collection_id, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    fn add_attached_function_input(
+        &self,
+        py: Python<'_>,
+        collection_id: String,
+        name: String,
+        input_collection_id: String,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<String> {
+        let database = attached_function_database(database)?;
+        let request: chroma_types::AddAttachedFunctionInputRequest = serde_json::from_value(
+            serde_json::json!({ "input_collection_id": input_collection_id }),
+        )
+        .map_err(WrappedSerdeJsonError::SerdeJsonError)?;
+        let mut frontend = self.frontend.clone();
+        let response = py.allow_threads(move || {
+            self.runtime.block_on(async {
+                frontend
+                    .add_attached_function_input(tenant, database, collection_id, name, request)
+                    .await
+            })
+        })?;
+        Ok(serde_json::to_string(&response).map_err(WrappedSerdeJsonError::SerdeJsonError)?)
+    }
+
+    #[pyo3(signature = (collection_id, name, delete_output = false, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    fn detach_function(
+        &self,
+        py: Python<'_>,
+        collection_id: String,
+        name: String,
+        delete_output: bool,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<String> {
+        let database = attached_function_database(database)?;
+        let request: chroma_types::DetachFunctionRequest =
+            serde_json::from_value(serde_json::json!({ "delete_output": delete_output }))
+                .map_err(WrappedSerdeJsonError::SerdeJsonError)?;
+        let mut frontend = self.frontend.clone();
+        let response = py.allow_threads(move || {
+            self.runtime.block_on(async {
+                frontend
+                    .detach_function(tenant, database, collection_id, name, request)
+                    .await
+            })
+        })?;
+        Ok(serde_json::to_string(&response).map_err(WrappedSerdeJsonError::SerdeJsonError)?)
+    }
+
+    #[pyo3(signature = (collection_id, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    fn count_forks(
+        &self,
+        collection_id: String,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<usize> {
+        // As the HTTP server, which checks them on the request path: the count reads the lineage by collection id.
+        let _ = (tenant, database);
+        let collection_id = chroma_types::CollectionUuid(
+            uuid::Uuid::parse_str(&collection_id).map_err(WrappedUuidError)?,
+        );
+        let mut frontend = self.frontend.clone();
+        let count = self
+            .runtime
+            .block_on(async { frontend.fork_count(collection_id).await })?;
+        Ok(count)
     }
 
     #[pyo3(signature = (collection_id, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
@@ -1268,6 +1475,35 @@ impl Bindings {
         })
     }
 
+    #[pyo3(signature = (collection_id, payload_json, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string()))]
+    fn search(
+        &self,
+        py: Python<'_>,
+        collection_id: String,
+        payload_json: String,
+        tenant: String,
+        database: String,
+    ) -> ChromaPyResult<String> {
+        let collection_id = chroma_types::CollectionUuid(
+            uuid::Uuid::parse_str(&collection_id).map_err(WrappedUuidError)?,
+        );
+        let payload: chroma_types::SearchRequestPayload =
+            serde_json::from_str(&payload_json).map_err(WrappedSerdeJsonError::SerdeJsonError)?;
+        let request = chroma_types::SearchRequest::try_new(
+            tenant,
+            database,
+            collection_id,
+            payload.searches,
+            payload.read_level,
+        )?;
+        let mut frontend = self.frontend.clone();
+        let response = py.allow_threads(move || {
+            self.runtime
+                .block_on(async { frontend.search(request).await })
+        })?;
+        Ok(serde_json::to_string(&response).map_err(WrappedSerdeJsonError::SerdeJsonError)?)
+    }
+
     #[pyo3(
         signature = (collection_id, tenant = DEFAULT_TENANT.to_string(), database = DEFAULT_DATABASE.to_string())
     )]
@@ -1391,6 +1627,28 @@ impl Bindings {
         Ok(response)
     }
 
+    /// For the Python tests that read the files of an index or the log of SQLite right after a write: a write
+    /// returns before the save of the local HNSW index that it started in the background, and before the purge of the
+    /// log asked during that save, which comes after it. This waits for that save, then makes that purge.
+    fn _wait_for_hnsw_save(&self, collection_id: String) -> ChromaPyResult<()> {
+        let collection_id = chroma_types::CollectionUuid(
+            uuid::Uuid::parse_str(&collection_id).map_err(WrappedUuidError)?,
+        );
+        let mut sysdb = self.sysdb.clone();
+        self.runtime.block_on(async {
+            let segments = sysdb
+                .get_collection_with_segments(None, collection_id)
+                .await?;
+            self.segment_manager
+                .wait_for_hnsw_save(segments.vector_segment.id)
+                .await;
+            self.compactor_handle
+                .request(PurgeLogsMessage { collection_id }, None)
+                .await??;
+            Ok::<(), ChromaPyError>(())
+        })
+    }
+
     fn reset(&self) -> ChromaPyResult<bool> {
         let mut frontend = self.frontend.clone();
         self.runtime.block_on(async { frontend.reset().await })?;
@@ -1417,12 +1675,21 @@ impl Bindings {
         self.closed = true;
         self.compactor_handle.stop();
 
+        // A graceful stop: the actor stops taking work, then the work out of it ends within the grace, and the database
+        // closes within what is left of it; past it the database closes anyway, as SqliteDb::close_within says.
+        let grace = self.compactor.shutdown_grace();
         self.runtime.block_on(async {
+            let started = std::time::Instant::now();
             let _ = self.compactor_handle.join().await;
+            // Past the grace the flushes still running are left: the database closes anyway below.
+            let _ = self.compactor.drain(grace).await;
             self.system.stop().await;
             self.system.join().await;
-            self.sqlite_db.close().await;
+            self.sqlite_db
+                .close_within(grace.saturating_sub(started.elapsed()))
+                .await;
         });
+        self.folder_lock = None;
     }
 }
 
@@ -1430,6 +1697,13 @@ impl Drop for Bindings {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+// The database of a route of the attached functions, checked as the server checks it.
+fn attached_function_database(database: String) -> Result<DatabaseName, InvalidDatabaseNameError> {
+    DatabaseName::new(database).ok_or_else(|| {
+        InvalidDatabaseNameError("database name must be at least 3 characters".to_string())
+    })
 }
 
 #[cfg(test)]
@@ -1454,11 +1728,61 @@ mod tests {
             url: Some(sqlite_url),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
-        let bindings = Bindings::py_new(true, sqlite_db_config, 16, Some(persist_path))
-            .expect("persistent bindings");
+        // The constructor lets the lock of the interpreter go while it waits for the data folder.
+        static PYTHON_INIT: std::sync::Once = std::sync::Once::new();
+        PYTHON_INIT.call_once(pyo3::prepare_freethreaded_python);
+        let bindings = Python::with_gil(|py| {
+            Bindings::py_new(
+                true,
+                sqlite_db_config,
+                16,
+                Some(persist_path),
+                None,
+                None,
+                py,
+            )
+        })
+        .expect("persistent bindings");
 
         (temp_dir, bindings)
+    }
+
+    // A SPANN configuration gets SPANN in process with a data path, as from the server and on distributed Chroma; an
+    // HNSW configuration and none get HNSW.
+    #[test]
+    fn a_spann_configuration_gets_spann_in_process() {
+        let (temp_dir, mut bindings) = new_persistent_bindings();
+        let create = |name: &str, configuration: Option<&str>| {
+            bindings
+                .create_collection(
+                    name.to_string(),
+                    configuration.map(str::to_string),
+                    None,
+                    None,
+                    false,
+                    DEFAULT_TENANT.to_string(),
+                    DEFAULT_DATABASE.to_string(),
+                )
+                .expect("collection created")
+                .config
+                .vector_index
+        };
+        assert!(matches!(
+            create("asks_spann", Some(r#"{"spann": {"space": "cosine"}}"#)),
+            chroma_types::VectorIndexConfiguration::Spann(_)
+        ));
+        assert!(matches!(
+            create("asks_hnsw", Some(r#"{"hnsw": {"space": "cosine"}}"#)),
+            chroma_types::VectorIndexConfiguration::Hnsw(_)
+        ));
+        assert!(matches!(
+            create("asks_nothing", None),
+            chroma_types::VectorIndexConfiguration::Hnsw(_)
+        ));
+        bindings.close();
+        temp_dir.close().expect("persistent directory cleanup");
     }
 
     #[test]

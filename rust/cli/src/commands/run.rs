@@ -1,8 +1,12 @@
 use crate::terminal::{SystemTerminal, Terminal};
 use crate::ui_utils::{HOLIDAY_LOGO, LOGO};
 use crate::utils::CliError;
+use chroma_frontend::auth::AuthenticateAndAuthorize;
 use chroma_frontend::config::FrontendServerConfig;
+use chroma_frontend::executor::config::ExecutorConfig;
 use chroma_frontend::frontend_service_entrypoint_with_config;
+use chroma_frontend::token_auth::TokenAuthentication;
+use chroma_types::ServerInfo;
 use chrono::{Datelike, Local};
 use clap::Parser;
 use colored::Colorize;
@@ -72,11 +76,50 @@ fn override_default_config_with_args(args: RunArgs) -> Result<FrontendServerConf
         config.listen_address = host;
     }
 
+    // As in the Python server, the API keys come from the environment.
+    if let Ok(path) = std::env::var("CHROMA_SERVER_AUTHN_CREDENTIALS_FILE") {
+        config.server_authn_credentials_file = Some(path);
+    }
+    if let Ok(key) = std::env::var("CHROMA_SERVER_AUTHN_CREDENTIALS") {
+        config.server_authn_credentials = Some(key);
+    }
+    if let Ok(header) = std::env::var("CHROMA_AUTH_TOKEN_TRANSPORT_HEADER") {
+        config.auth_token_transport_header = Some(header);
+    }
+
     if !validate_host(&config.listen_address, config.port) {
         return Err(RunError::AddressUnavailable(config.listen_address, config.port).into());
     }
 
     Ok(config)
+}
+
+/// The `server` block of `/api/v2/pre-flight-checks`: what this server has that not every server has.
+/// spann when the server gives SPANN to the collections that ask for it: its local executor has the option on, and the
+/// server always has a data path. conditional_transactions when the server takes them: enable_transactions on.
+pub(crate) fn server_info(config: &FrontendServerConfig) -> ServerInfo {
+    let mut features: Vec<String> = [
+        "sparse_vector_index",
+        "bm25",
+        "search",
+        "fork",
+        "api_keys",
+        "indexing_status",
+        "attached_functions",
+    ]
+    .map(String::from)
+    .to_vec();
+    if matches!(&config.frontend.executor, ExecutorConfig::Local(local) if local.spann) {
+        features.push("spann".to_string());
+    }
+    if config.frontend.enable_transactions {
+        features.push("conditional_transactions".to_string());
+    }
+    ServerInfo {
+        name: "Chroma".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        features,
+    }
 }
 
 fn display_run_message(config: &FrontendServerConfig, term: &mut dyn Terminal) {
@@ -111,7 +154,7 @@ fn display_run_message(config: &FrontendServerConfig, term: &mut dyn Terminal) {
 pub fn run(args: RunArgs) -> Result<(), CliError> {
     let mut term = SystemTerminal;
 
-    let config = match &args.config_path {
+    let mut config = match &args.config_path {
         Some(config_path) => {
             if !std::path::Path::new(config_path).exists() {
                 eprintln!(
@@ -134,11 +177,22 @@ pub fn run(args: RunArgs) -> Result<(), CliError> {
         }
     };
 
+    config.server_info = Some(server_info(&config));
+
     display_run_message(&config, &mut term);
+
+    let auth: Arc<dyn AuthenticateAndAuthorize> = match TokenAuthentication::from_config(&config) {
+        Ok(Some(keys)) => Arc::new(keys),
+        Ok(None) => Arc::new(()),
+        Err(err) => {
+            eprintln!("Could not load the API keys: {err}");
+            return Err(RunError::ServerStartFailed.into());
+        }
+    };
 
     let runtime = tokio::runtime::Runtime::new().map_err(|_| RunError::ServerStartFailed)?;
     runtime.block_on(async {
-        frontend_service_entrypoint_with_config(Arc::new(()), Arc::new(()), &config, true).await;
+        frontend_service_entrypoint_with_config(auth, Arc::new(()), &config, true).await;
     });
     Ok(())
 }
@@ -159,6 +213,32 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(!validate_host(&"127.0.0.1".to_string(), port));
+    }
+
+    // The pre-flight checks declare spann when the server gives SPANN to the collections that ask for it, which it does
+    // by default, and not when the option is off.
+    #[test]
+    fn the_server_declares_spann_when_it_has_it() {
+        let mut config = FrontendServerConfig::single_node_default();
+        assert!(server_info(&config).features.contains(&"spann".to_string()));
+        if let ExecutorConfig::Local(local) = &mut config.frontend.executor {
+            local.spann = false;
+        }
+        assert!(!server_info(&config).features.contains(&"spann".to_string()));
+    }
+
+    // The pre-flight checks declare the attached functions always, and the conditional transactions while
+    // enable_transactions is on, as in the default configuration of the single node.
+    #[test]
+    fn the_server_declares_its_transactions_and_attached_functions() {
+        let mut config = FrontendServerConfig::single_node_default();
+        let features = server_info(&config).features;
+        assert!(features.contains(&"attached_functions".to_string()));
+        assert!(features.contains(&"conditional_transactions".to_string()));
+        config.frontend.enable_transactions = false;
+        let features = server_info(&config).features;
+        assert!(features.contains(&"attached_functions".to_string()));
+        assert!(!features.contains(&"conditional_transactions".to_string()));
     }
 
     #[test]

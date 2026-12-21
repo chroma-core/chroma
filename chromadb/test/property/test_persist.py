@@ -2,6 +2,8 @@ import logging
 import multiprocessing
 from multiprocessing.connection import Connection
 import multiprocessing.context
+import shutil
+import sqlite3
 import time
 from typing import Generator, Callable, List, Tuple, cast
 from uuid import UUID
@@ -78,6 +80,21 @@ def clear_shared_system_cache() -> Generator[None, None, None]:
     SharedSystemClient.clear_system_cache()
     yield
     SharedSystemClient.clear_system_cache()
+
+
+def saving_at_every_threshold(settings: Settings) -> Settings:
+    """The settings with a save of the index at every hnsw:sync_threshold, as the default Settings make them, for the tests
+    that count those saves or the log they leave, whatever the default of chroma_hnsw_min_save_interval_seconds:
+    after its first save, the single node saves an index at most every that many seconds."""
+    return settings.model_copy(update={"chroma_hnsw_min_save_interval_seconds": 0})
+
+
+def wait_for_hnsw_save(system: System, collection_id: UUID) -> None:
+    """A write returns before the save of the index that it started in the background, and before the purge of the
+    log that comes after that save: wait for both before reading the files or the log (Rust bindings only)."""
+    wait = getattr(system.instance(ServerAPI), "_wait_for_hnsw_save", None)
+    if wait is not None:
+        wait(collection_id)
 
 
 collection_st = st.shared(
@@ -182,7 +199,7 @@ def test_persist(
 
 
 def test_sync_threshold(settings: Settings) -> None:
-    system = System(settings)
+    system = System(saving_at_every_threshold(settings))
     system.start()
     client = ClientCreator.from_system(system)
 
@@ -194,6 +211,7 @@ def test_sync_threshold(settings: Settings) -> None:
     segment = manager.get_segment(collection.id, VectorReader)
 
     def get_index_last_modified_at() -> float:
+        wait_for_hnsw_save(system, collection.id)
         # Time resolution on Windows can be up to 10ms
         time.sleep(0.1)
         try:
@@ -239,6 +257,29 @@ def test_sync_threshold(settings: Settings) -> None:
     assert get_index_last_modified_at() > last_modified_at
     last_modified_at = get_index_last_modified_at()
 
+    # The next test opens the same folder: one program at a time uses it.
+    system.stop()
+
+
+def copy_of_the_folder(folder: str) -> str:
+    """A copy of a data folder that another process holds, as its disk has it now: on the single node one program at a time
+    uses a data folder. The database through the backup of SQLite, a snapshot under its locks; the folders of the
+    segments as they are, with no save of the index in the background at that moment; not the lock of the folder."""
+    copy = tempfile.mkdtemp()
+    for entry in os.listdir(folder):
+        source = os.path.join(folder, entry)
+        if os.path.isdir(source):
+            shutil.copytree(source, os.path.join(copy, entry))
+        elif entry == "chroma.sqlite3":
+            database = sqlite3.connect(source, timeout=30)
+            backup = sqlite3.connect(os.path.join(copy, entry))
+            database.backup(backup)
+            backup.close()
+            database.close()
+        elif not entry.startswith("chroma.sqlite3-") and entry != "chroma.lock":
+            shutil.copy2(source, os.path.join(copy, entry))
+    return copy
+
 
 def load_and_check(
     settings: Settings,
@@ -247,7 +288,9 @@ def load_and_check(
     conn: Connection,
 ) -> None:
     try:
-        system = System(settings)
+        # The process that wrote the records still holds the folder: this one reads a copy of it.
+        folder = copy_of_the_folder(settings.persist_directory)
+        system = System(settings.model_copy(update={"persist_directory": folder}))
         system.start()
         client = ClientCreator.from_system(system)
 
@@ -262,6 +305,7 @@ def load_and_check(
         invariants.ann_accuracy(coll, record_set)
 
         system.stop()
+        shutil.rmtree(folder, ignore_errors=True)
     except Exception as e:
         conn.send(e)
         raise e
@@ -320,6 +364,8 @@ class PersistEmbeddingsStateMachine(EmbeddingStateMachineBase):
     def persist(self) -> None:
         self.on_state_change(PersistEmbeddingsStateMachineStates.persist)
         collection_name = self.collection.name
+        # The second process reads a copy of the folder: not while a save in the background writes its files.
+        wait_for_hnsw_save(self.client._system, self.collection.id)
         conn1, conn2 = multiprocessing.Pipe()
         ctx = get_multiprocessing_context()  # type: ignore[no-untyped-call]
         p = ctx.Process(
@@ -352,10 +398,12 @@ def test_persist_embeddings_state(
     caplog: pytest.LogCaptureFixture, settings: Settings
 ) -> None:
     caplog.set_level(logging.ERROR)
+    settings = saving_at_every_threshold(settings)
     client = chromadb.Client(settings)
     run_state_machine_as_test(
         lambda: PersistEmbeddingsStateMachine(settings=settings, client=client),
     )  # type: ignore
+    client.close()
 
 
 def test_delete_less_than_k(
@@ -405,6 +453,7 @@ def test_delete_less_than_k(
     state.delete_by_ids(ids=[embedding_ids_2])
     state.ann_accuracy()
     state.teardown()
+    client.close()
 
 
 # Ideally this scenario would be exercised by Hypothesis, but most runs don't seem to trigger this particular state.
@@ -457,6 +506,7 @@ def test_delete_add_after_persist(settings: Settings) -> None:
 
     # At this point, the changes above are not fully persisted
     state.fields_match()
+    client.close()
 
 
 def test_batch_size_less_than_sync_with_duplicate_adds_results_in_skipped_seq_ids(
@@ -465,6 +515,7 @@ def test_batch_size_less_than_sync_with_duplicate_adds_results_in_skipped_seq_id
     # NOTE(hammadb) this test was autogenerate by hypothesis and added here to ensure that the test is run
     # in the future. It tests a case where the max seq id was incorrect in response to the same
     # id being added multiple times in a bathc.
+    settings = saving_at_every_threshold(settings)
     client = chromadb.Client(settings)
     state = PersistEmbeddingsStateMachine(settings=settings, client=client)
     state.initialize(
@@ -733,3 +784,4 @@ def test_batch_size_less_than_sync_with_duplicate_adds_results_in_skipped_seq_id
     state.fields_match()
     state.log_size_below_max()
     state.teardown()
+    client.close()

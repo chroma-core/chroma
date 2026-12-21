@@ -136,13 +136,22 @@ class MigrationHash(Enum):
     SHA256 = 0
     MD5 = 1
 
+class JournalMode(Enum):
+    Wal = 0
+    Delete = 1
+
 class SqliteDBConfig:
     url: str
     hash_type: MigrationHash
     migration_mode: MigrationMode
+    journal_mode: JournalMode
 
     def __init__(
-        self, url: str, hash_type: MigrationHash, migration_mode: MigrationMode
+        self,
+        url: str,
+        hash_type: MigrationHash,
+        migration_mode: MigrationMode,
+        journal_mode: Optional[JournalMode] = None,
     ) -> None: ...
 
 class Bindings:
@@ -152,6 +161,8 @@ class Bindings:
         sqlite_db_config: SqliteDBConfig,
         persist_path: str,
         hnsw_cache_size: int,
+        hnsw_min_save_interval_seconds: Optional[int] = None,
+        spann_block_cache_mib: Optional[int] = None,
     ) -> None: ...
     def close(self) -> None: ...
     def heartbeat(self) -> int: ...
@@ -194,6 +205,19 @@ class Bindings:
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> CollectionModel: ...
+    def fork_collection(
+        self,
+        collection_id: str,
+        new_name: str,
+        tenant: str = DEFAULT_TENANT,
+        database: str = DEFAULT_DATABASE,
+    ) -> CollectionModel: ...
+    def count_forks(
+        self,
+        collection_id: str,
+        tenant: str = DEFAULT_TENANT,
+        database: str = DEFAULT_DATABASE,
+    ) -> int: ...
     def get_collection_by_id(
         self,
         collection_id: str,
@@ -255,6 +279,13 @@ class Bindings:
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> None: ...
+    def search(
+        self,
+        collection_id: str,
+        payload_json: str,
+        tenant: str = ...,
+        database: str = ...,
+    ) -> str: ...
     def count(
         self,
         collection_id: str,
@@ -284,5 +315,6 @@ class Bindings:
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> QueryResponse: ...
+    def _wait_for_hnsw_save(self, collection_id: str) -> None: ...
     def reset(self) -> bool: ...
     def get_version(self) -> str: ...

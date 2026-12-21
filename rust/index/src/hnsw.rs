@@ -5,6 +5,9 @@ use std::{io::Read, mem::size_of, path::Path};
 use thiserror::Error;
 use tracing::instrument;
 
+/// The journal that a save keeps in the folder of a local index while it writes the files, and what a load finds.
+pub use hnswlib::{PersistJournal, PersistJournalInfo, PERSIST_JOURNAL_FILE};
+
 // Setting it to a small value to prevent
 // bloating of the index which directly impacts query latency by increasing
 // the amount of bytes that need to be fetched from s3. The trade off is that
@@ -300,6 +303,88 @@ impl HnswIndex {
         self.index.save().map_err(|e| WrappedHnswError(e).boxed())
     }
 
+    /// `save` with a journal of what it writes, synced first and removed once the files are synced: a stop in the
+    /// middle leaves files that `apply_persist_journal` makes whole again.
+    pub fn save_with_journal(&self) -> Result<(), Box<dyn ChromaError>> {
+        self.index
+            .save_with_journal()
+            .map_err(|e| WrappedHnswError(e).boxed())
+    }
+
+    /// `save_with_journal` with a whole file of the caller, `name` in the folder of the index, in the same journal: the
+    /// index and that file come from the same save after a kill.
+    pub fn save_with_journal_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), Box<dyn ChromaError>> {
+        self.index
+            .save_with_journal_file(name, bytes)
+            .map_err(|e| WrappedHnswError(e).boxed())
+    }
+
+    /// The journal of a save with a whole file alone, the files untouched: for tests of a save cut after its journal.
+    pub fn write_persist_journal_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), Box<dyn ChromaError>> {
+        self.index
+            .write_persist_journal_file(name, bytes)
+            .map_err(|e| WrappedHnswError(e).boxed())
+    }
+
+    /// The first step of a save whose files are written without the lock of the index: the journal of what
+    /// `save_with_journal_file` would write now, in memory, the dirty elements taken from the index. Under the lock that
+    /// writes the index; `persist_journal_bytes` writes it, and `restore_taken_elements` gives the elements back to the
+    /// next save after that failed.
+    pub fn take_persist_journal_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, Box<dyn ChromaError>> {
+        self.index
+            .take_persist_journal_file(name, bytes)
+            .map_err(|e| WrappedHnswError(e).boxed())
+    }
+
+    /// The dirty elements of the last journal taken given back to the next save, after its write failed.
+    pub fn restore_taken_elements(&self) -> Result<(), Box<dyn ChromaError>> {
+        self.index
+            .restore_taken_elements()
+            .map_err(|e| WrappedHnswError(e).boxed())
+    }
+
+    /// The journal taken from an index written to its files in `path`, synced, and removed (hnswlib::persist_journal_bytes):
+    /// a cut anywhere leaves the index of the save before or of this one. One save at a time, and no load meanwhile.
+    pub fn persist_journal_bytes(path: &Path, journal: &[u8]) -> Result<(), Box<dyn ChromaError>> {
+        hnswlib::persist_journal_bytes(path, journal)
+            .map_err(|e| WrappedHnswInitError::Other(e).boxed())
+    }
+
+    /// The journal of a save alone, the files untouched: for tests of a save cut after its journal.
+    pub fn write_persist_journal(&self) -> Result<(), Box<dyn ChromaError>> {
+        self.index
+            .write_persist_journal()
+            .map_err(|e| WrappedHnswError(e).boxed())
+    }
+
+    /// The journal left in the folder of the index in `path`, read and not applied (hnswlib::persist_journals).
+    pub fn persist_journals(path: &Path) -> Result<Vec<PersistJournalInfo>, Box<dyn ChromaError>> {
+        hnswlib::persist_journals(path).map_err(|e| WrappedHnswInitError::Other(e).boxed())
+    }
+
+    /// The journal left in the folder of the index in `path` removed, unapplied (hnswlib::discard_persist_journals).
+    pub fn discard_persist_journals(path: &Path) -> Result<(), Box<dyn ChromaError>> {
+        hnswlib::discard_persist_journals(path).map_err(|e| WrappedHnswInitError::Other(e).boxed())
+    }
+
+    /// The journal of a save cut by a stop, written again to the files of the index in `path`, before anything reads
+    /// them.
+    pub fn apply_persist_journal(path: &Path) -> Result<PersistJournal, Box<dyn ChromaError>> {
+        hnswlib::apply_persist_journal(path).map_err(|e| WrappedHnswInitError::Other(e).boxed())
+    }
+
     fn validate_header_dimension(header: &[u8], expected: i32) -> Result<(), Box<dyn ChromaError>> {
         let actual = parse_persisted_hnsw_dim(header)
             .ok_or_else(|| WrappedHnswInitError::InvalidHeader.boxed())?;
@@ -407,5 +492,53 @@ mod tests {
             prop_assert_eq!((index.len(), index.get(1).unwrap()), (1, before));
             prop_assert_eq!(index.query(&vector, 1, &[], &[]).unwrap(), (vec![1], vec![0.0]));
         }
+    }
+
+    // splitmix64: the same vectors on every platform and with every version of rand.
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn vector(&mut self, dim: usize) -> Vec<f32> {
+            (0..dim)
+                .map(|_| (self.next() >> 40) as f32 / (1u64 << 23) as f32 - 1.0)
+                .collect()
+        }
+    }
+
+    // Updates of vectors, one after the other, must leave every element reachable: a query for all of them, which
+    // explores the whole graph from its entry point, returns all of them. An update that drops a link from a list that
+    // has room for it can leave elements that no query reaches.
+    #[test]
+    fn updates_of_vectors_keep_every_element_reachable() {
+        let mut lost = Vec::new();
+        for round in 0..160 {
+            let mut rng = SplitMix64(round);
+            let index = HnswIndex::init(
+                &IndexConfig::new(8, DistanceFunction::Euclidean),
+                Some(&HnswIndexConfig::new_ephemeral(16, 100, 60)),
+                IndexUuid(uuid::Uuid::new_v4()),
+            )
+            .unwrap();
+            for id in 1..=60 {
+                index.add(id, &rng.vector(8)).unwrap();
+            }
+            for _ in 0..600 {
+                let id = 1 + (rng.next() % 60) as usize;
+                index.add(id, &rng.vector(8)).unwrap();
+            }
+            let (ids, _) = index.query(&rng.vector(8), 60, &[], &[]).unwrap();
+            if ids.len() < 60 {
+                lost.push(round);
+            }
+        }
+        assert!(lost.is_empty(), "rounds that lose elements: {lost:?}");
     }
 }

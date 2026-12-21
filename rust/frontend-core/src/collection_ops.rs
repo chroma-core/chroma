@@ -13,8 +13,8 @@ use std::collections::HashSet;
 
 use chroma_types::{
     CollectionUuid, CreateCollectionError, FtsAlgorithm, InternalCollectionConfiguration, KnnIndex,
-    Quantization, Schema, SchemaError, Segment, SegmentScope, SegmentType, SegmentUuid,
-    SparseIndexAlgorithm, VectorIndexConfiguration,
+    Quantization, Schema, Segment, SegmentScope, SegmentType, SegmentUuid, SparseIndexAlgorithm,
+    VectorIndexConfiguration,
 };
 
 /// Discriminant for which executor will serve the collection. Carries no
@@ -65,6 +65,18 @@ pub fn supported_segment_types(kind: ExecutorKind) -> Vec<SegmentType> {
             SegmentType::Sqlite,
         ],
     }
+}
+
+/// Whether a new collection asks for SPANN, in its configuration or in its schema. The single node asks it of the
+/// request, to choose the index of the collection, and [`plan_create_collection`] of the configuration and of the
+/// reconciled schema, to choose the segments: one check for both, so that they cannot go apart.
+pub fn asks_for_spann(
+    configuration: Option<&InternalCollectionConfiguration>,
+    schema: Option<&Schema>,
+) -> bool {
+    configuration
+        .is_some_and(|config| matches!(config.vector_index, VectorIndexConfiguration::Spann(_)))
+        || schema.is_some_and(|schema| schema.get_internal_spann_config().is_some())
 }
 
 /// Plan the creation of a collection. Validates the user-supplied
@@ -205,20 +217,28 @@ pub fn plan_create_collection(
                 },
             ]
         }
+        ExecutorKind::Local
+            if supported.contains(&SegmentType::Spann)
+                && asks_for_spann(configuration.as_ref(), reconciled_schema.as_ref()) =>
+        {
+            // As distributed Chroma, a record segment beside the SPANN index; the metadata stay in SQLite.
+            [
+                (SegmentType::Spann, SegmentScope::VECTOR),
+                (SegmentType::Sqlite, SegmentScope::METADATA),
+                (SegmentType::BlockfileRecord, SegmentScope::RECORD),
+            ]
+            .into_iter()
+            .map(|(r#type, scope)| Segment {
+                id: SegmentUuid::new(),
+                r#type,
+                scope,
+                collection: collection_id,
+                metadata: None,
+                file_path: Default::default(),
+            })
+            .collect()
+        }
         ExecutorKind::Local => {
-            if enable_schema {
-                if let Some(schema) = reconciled_schema.as_ref() {
-                    if schema.is_sparse_index_enabled() {
-                        return Err(CreateCollectionError::InvalidSchema(
-                            SchemaError::InvalidUserInput {
-                                reason: "Sparse vector indexing is not enabled in local"
-                                    .to_string(),
-                            },
-                        ));
-                    }
-                }
-            }
-
             vec![
                 Segment {
                     id: SegmentUuid::new(),
@@ -258,6 +278,23 @@ mod tests {
 
     fn local_supported() -> Vec<SegmentType> {
         supported_segment_types(ExecutorKind::Local)
+    }
+
+    // A collection asks for SPANN when its configuration or its schema does, whatever the other one says.
+    #[test]
+    fn asks_for_spann_in_the_configuration_or_in_the_schema() {
+        let spann = InternalCollectionConfiguration::default_spann();
+        let hnsw = InternalCollectionConfiguration::default_hnsw();
+        let spann_schema = Schema::new_default(KnnIndex::Spann);
+        let hnsw_schema = Schema::new_default(KnnIndex::Hnsw);
+        assert!(asks_for_spann(Some(&spann), None));
+        assert!(asks_for_spann(None, Some(&spann_schema)));
+        assert!(asks_for_spann(Some(&spann), Some(&hnsw_schema)));
+        assert!(asks_for_spann(Some(&hnsw), Some(&spann_schema)));
+        assert!(!asks_for_spann(Some(&hnsw), Some(&hnsw_schema)));
+        assert!(!asks_for_spann(Some(&hnsw), None));
+        assert!(!asks_for_spann(None, Some(&hnsw_schema)));
+        assert!(!asks_for_spann(None, None));
     }
 
     #[test]
@@ -300,6 +337,47 @@ mod tests {
         )
         .expect("plan");
 
+        assert_eq!(plan.segments.len(), 2);
+        assert!(plan
+            .segments
+            .iter()
+            .any(|s| s.r#type == SegmentType::HnswLocalPersisted));
+        assert!(plan
+            .segments
+            .iter()
+            .any(|s| s.r#type == SegmentType::Sqlite));
+    }
+
+    #[test]
+    fn local_sparse_schema_keeps_existing_dense_and_metadata_segments() {
+        use chroma_types::{SparseVectorIndexConfig, SparseVectorIndexType, SparseVectorValueType};
+        let mut schema = Schema::new_default(KnnIndex::Hnsw);
+        schema
+            .keys
+            .entry("sparse".into())
+            .or_default()
+            .sparse_vector = Some(SparseVectorValueType {
+            sparse_vector_index: Some(SparseVectorIndexType {
+                enabled: true,
+                config: SparseVectorIndexConfig {
+                    embedding_function: None,
+                    source_key: None,
+                    bm25: None,
+                    algorithm: SparseIndexAlgorithm::Wand,
+                },
+            }),
+        });
+        let plan = plan_create_collection(
+            None,
+            Some(schema),
+            ExecutorKind::Local,
+            &local_supported(),
+            true,
+            KnnIndex::Hnsw,
+            TenantFeatureFlags::default(),
+        )
+        .unwrap();
+        assert!(plan.schema.unwrap().is_sparse_index_enabled());
         assert_eq!(plan.segments.len(), 2);
         assert!(plan
             .segments

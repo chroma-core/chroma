@@ -40,6 +40,12 @@ def singleton_database_name(database_name: str) -> str:
     return SINGLETON_DATABASE_NAME
 
 
+# Outside cluster mode the fixture starts a server whose credentials keep the singleton user in its tenant and its
+# database. In cluster mode it connects to the server of CHROMA_SERVER_HOST, which has no such users, and there the
+# singleton user switches as any client does.
+SINGLETON_USER_SCOPED = not (os.getenv("CHROMA_SERVER_HOST") and not NOT_CLUSTER_ONLY)
+
+
 class SingletonTenantDatabaseCollectionStateMachine(
     TenantDatabaseCollectionStateMachine
 ):
@@ -111,6 +117,20 @@ class SingletonTenantDatabaseCollectionStateMachine(
 
     @overrides
     def set_api_tenant_database(self, tenant: str, database: str) -> None:
+        if (
+            SINGLETON_USER_SCOPED
+            and self.client == self.singleton_client
+            and (tenant, database) != (
+                SINGLETON_TENANT,
+                self.singleton_database,
+            )
+        ):
+            # As with the API keys of the Rust server, the singleton user
+            # reaches its tenant and its database only: the client cannot
+            # switch to another one, and stays where it is.
+            with pytest.raises(Exception):
+                self.client.set_tenant(tenant, database)
+            return
         self.client.set_tenant(tenant, database)
 
     @overrides
@@ -166,6 +186,11 @@ class SingletonTenantDatabaseCollectionStateMachine(
 
     @property
     def model(self) -> Dict[str, Optional[types.CollectionMetadata]]:
+        # The singleton client always stays in its tenant and database.
+        if SINGLETON_USER_SCOPED and self.client == self.singleton_client:
+            return self.tenant_to_database_to_model[SINGLETON_TENANT][
+                self.singleton_database
+            ]
         # Always use current tenant/database context
         return self.tenant_to_database_to_model[self.curr_tenant][self.curr_database]
 

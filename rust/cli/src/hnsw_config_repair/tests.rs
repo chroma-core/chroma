@@ -2,6 +2,7 @@ use super::*;
 use chroma_config::{registry::Registry, Configurable};
 use chroma_frontend::{impls::service_based_frontend::ServiceBasedFrontend, FrontendConfig};
 use chroma_log::LocalCompactionManager;
+use chroma_segment::local_segment_manager::LocalSegmentManager;
 use chroma_sqlite::db::SqliteDb;
 use chroma_system::{ComponentHandle, System};
 use chroma_types::*;
@@ -36,6 +37,13 @@ async fn stop(frontend: ServiceBasedFrontend, registry: Registry, system: System
     handle.join().await.unwrap();
     system.stop().await;
     system.join().await;
+    // As a normal stop of the server: in WAL, connections dropped without a close write the log back into the database
+    // file later, while the test reads it.
+    registry
+        .get::<chroma_sqlite::db::SqliteDb>()
+        .unwrap()
+        .close()
+        .await;
     drop(frontend);
     drop(registry);
 }
@@ -107,6 +115,13 @@ async fn stale_checkpoint_cannot_be_published_by_configuration_repair() {
             .fetch_one(db.get_conn())
             .await
             .unwrap();
+    // The save at the threshold writes the files and publishes its position in the background: the position moved
+    // below is the one of that save.
+    registry
+        .get::<LocalSegmentManager>()
+        .unwrap()
+        .wait_for_hnsw_save(segment.parse().unwrap())
+        .await;
     sqlx::query("UPDATE max_seq_id SET seq_id = seq_id + 10 WHERE segment_id = ?")
         .bind(&segment)
         .execute(db.get_conn())
@@ -189,6 +204,26 @@ async fn repairs_legacy_construction_settings_and_preserves_records_and_logs() {
                 .fetch_one(db.get_conn())
                 .await
                 .unwrap();
+        // The save at the threshold writes the files and publishes its position in the background, and the purge of the
+        // log asked during it comes after it: the records and the positions read below, which the repair must keep, are
+        // those after both.
+        registry
+            .get::<LocalSegmentManager>()
+            .unwrap()
+            .wait_for_hnsw_save(segment.parse().unwrap())
+            .await;
+        registry
+            .get::<ComponentHandle<LocalCompactionManager>>()
+            .unwrap()
+            .request(
+                chroma_log::PurgeLogsMessage {
+                    collection_id: collection.collection_id,
+                },
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
         let before_logs: Vec<i64> =
             sqlx::query_scalar("SELECT seq_id FROM embeddings_queue ORDER BY seq_id")
                 .fetch_all(db.get_conn())
@@ -269,6 +304,49 @@ async fn repairs_legacy_construction_settings_and_preserves_records_and_logs() {
                 .await
                 .unwrap();
             sqlx::query("DROP TABLE index_cleanup")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            // The folders of the SPANN segments that deletions leave to remove (00018).
+            sqlx::query("DROP TABLE blockfile_cleanup")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            sqlx::query("DROP TABLE collection_forks")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            sqlx::query("DROP INDEX tenants_resource_name")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE tenants DROP COLUMN resource_name")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE segments DROP COLUMN file_paths")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            // The attached functions (00015 and 00017) and the version of a collection (00016).
+            for table in [
+                "functions",
+                "attached_functions",
+                "global_functions",
+                "attached_function_prior",
+                "attached_function_prior_since",
+            ] {
+                sqlx::query(&format!("DROP TABLE {table}"))
+                    .execute(&mut db)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("ALTER TABLE collections DROP COLUMN version")
+                .execute(&mut db)
+                .await
+                .unwrap();
+            // The failed compactions of a collection (00020).
+            sqlx::query("ALTER TABLE collections DROP COLUMN compaction_failure_count")
                 .execute(&mut db)
                 .await
                 .unwrap();

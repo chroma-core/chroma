@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+pub mod attached_functions;
 pub mod config;
 pub mod grpc_log;
 pub mod in_memory_log;

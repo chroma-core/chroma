@@ -53,7 +53,42 @@ pub struct DistributedExecutorConfig {
 }
 
 #[derive(Deserialize, Clone, Serialize, Debug)]
-pub struct LocalExecutorConfig {}
+pub struct LocalExecutorConfig {
+    /// Collections whose configuration or schema asks for SPANN get a SPANN index, as on distributed Chroma and Chroma
+    /// Cloud, instead of HNSW; the other collections get HNSW. On by default; off, a SPANN request gets HNSW.
+    /// Without a persistent data path, every collection gets HNSW.
+    #[serde(default = "default_spann")]
+    pub spann: bool,
+    /// How a read of a SPANN collection reads again after an error that distributed Chroma retries, as the retry of the
+    /// distributed executor: by default the same.
+    #[serde(default = "RetryConfig::default")]
+    pub retry: RetryConfig,
+    /// The maximum number of records of the log after the last flush that a count of a SPANN collection reads at the read
+    /// level `IndexAndBoundedWal`, as the `bounded_wal_limit` of the query service of distributed Chroma
+    /// (rust/worker/src/config.rs): by default the same.
+    #[serde(default = "default_bounded_wal_limit")]
+    pub bounded_wal_limit: u32,
+}
+
+// SPANN for the collections that ask for it, as on distributed Chroma.
+fn default_spann() -> bool {
+    true
+}
+
+// The default of the bounded_wal_limit of the query service of distributed Chroma (rust/worker/src/config.rs).
+fn default_bounded_wal_limit() -> u32 {
+    250
+}
+
+impl Default for LocalExecutorConfig {
+    fn default() -> Self {
+        LocalExecutorConfig {
+            spann: default_spann(),
+            retry: RetryConfig::default(),
+            bounded_wal_limit: default_bounded_wal_limit(),
+        }
+    }
+}
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Deserialize, Clone, Serialize, Debug)]
@@ -887,5 +922,72 @@ mod tests {
             config.validate(),
             Err(TiersConfigError::DuplicateTier(0))
         ));
+    }
+
+    // The local executor reads its retry as the distributed one does: by default the same.
+    #[test]
+    fn the_local_executor_reads_its_retry_as_the_distributed_one() {
+        let retry = |config: &str| {
+            let ExecutorConfig::Local(config) = serde_json::from_str(config).unwrap() else {
+                panic!("not a local executor: {config}");
+            };
+            let retry = config.retry;
+            (
+                retry.factor,
+                retry.min_delay_ms,
+                retry.max_delay_ms,
+                retry.max_attempts,
+                retry.jitter,
+            )
+        };
+        let default = RetryConfig::default();
+        assert_eq!(
+            retry(r#"{"local": {"spann": true}}"#),
+            (
+                default.factor,
+                default.min_delay_ms,
+                default.max_delay_ms,
+                default.max_attempts,
+                default.jitter
+            )
+        );
+        assert_eq!(
+            retry(
+                r#"{"local": {"spann": true, "retry": {"factor": 3.0, "min_delay_ms": 10, "max_delay_ms": 20, "max_attempts": 2, "jitter": false}}}"#
+            ),
+            (3.0, 10, 20, 2, false)
+        );
+    }
+
+    // The local executor reads its bounded_wal_limit as the query service of distributed Chroma does: by default the same,
+    // 250 (rust/worker/src/config.rs).
+    #[test]
+    fn the_local_executor_reads_its_bounded_wal_limit_as_the_distributed_one() {
+        let limit = |config: &str| {
+            let ExecutorConfig::Local(config) = serde_json::from_str(config).unwrap() else {
+                panic!("not a local executor: {config}");
+            };
+            config.bounded_wal_limit
+        };
+        assert_eq!(limit(r#"{"local": {"spann": true}}"#), 250);
+        assert_eq!(LocalExecutorConfig::default().bounded_wal_limit, 250);
+        assert_eq!(
+            limit(r#"{"local": {"spann": true, "bounded_wal_limit": 7}}"#),
+            7
+        );
+    }
+
+    // SPANN is on by default, for the collections that ask for it; a configuration turns it off.
+    #[test]
+    fn the_local_executor_gives_spann_by_default() {
+        let spann = |config: &str| {
+            let ExecutorConfig::Local(config) = serde_json::from_str(config).unwrap() else {
+                panic!("not a local executor: {config}");
+            };
+            config.spann
+        };
+        assert!(spann(r#"{"local": {}}"#));
+        assert!(!spann(r#"{"local": {"spann": false}}"#));
+        assert!(LocalExecutorConfig::default().spann);
     }
 }

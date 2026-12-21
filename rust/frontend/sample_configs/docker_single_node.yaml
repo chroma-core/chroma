@@ -1,1 +1,3 @@
 persist_path: "/data"
+enable_transactions: true
+enable_log_scouting: true

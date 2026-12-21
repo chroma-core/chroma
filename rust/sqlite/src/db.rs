@@ -1,8 +1,8 @@
 use crate::config::{MigrationHash, MigrationMode, SqliteDBConfig};
 use crate::migrations::{GetSourceMigrationsError, Migration, MigrationDir, MIGRATION_DIRS};
 use chroma_error::{ChromaError, ErrorCodes};
-use sqlx::sqlite::SqlitePool;
-use sqlx::{Executor, Row};
+use sqlx::sqlite::{SqliteConnection, SqlitePool};
+use sqlx::{Connection, Executor, Row};
 use thiserror::Error;
 use tokio::io;
 
@@ -21,6 +21,9 @@ pub struct SqliteDb {
     migration_hash_type: MigrationHash,
 }
 
+// The grace of a close with none given: the default of shutdown_grace_sec of the local compaction manager, 30 s.
+const DEFAULT_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl SqliteDb {
     pub(crate) fn new(conn: SqlitePool, migration_hash_type: MigrationHash) -> Self {
         Self {
@@ -33,8 +36,75 @@ impl SqliteDb {
         &self.conn
     }
 
+    /// Closes the connections. In WAL the log of the writes goes back into the database first and is emptied, and the
+    /// last connection removes its files, so that a stopped database is one file, as with a rollback journal; with a
+    /// rollback journal the checkpoint does nothing. sqlx closes the idle connections, and those still taken when they
+    /// come back, but its own wait can end before them, as it gives back a permit for each idle connection it closes,
+    /// which held none (PoolInner::close of sqlx-core 0.8.6; sqlx 0.9.0 closes them all before it returns). Then a
+    /// connection alone to the file, which reads and closes: SQLite removes the log and its index at the close of the
+    /// last connection, and the connections of the pool do not always leave them so (on a file opened again, after a
+    /// count).
     pub async fn close(&self) {
-        self.conn.close().await;
+        self.close_within(DEFAULT_CLOSE_GRACE).await
+    }
+
+    /// close, with the connections still taken waited for within the grace given: after it the database closes anyway,
+    /// with its log, which SQLite writes back at the next open.
+    pub async fn close_within(&self, grace: std::time::Duration) {
+        if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.conn)
+            .await
+        {
+            tracing::warn!("Checkpoint of SQLite at close failed: {err}");
+        }
+        // sqlx waits for the connections still taken to come back before its close ends: within the grace.
+        let started = std::time::Instant::now();
+        if tokio::time::timeout(grace, self.conn.close())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "{} connections of SQLite still taken {} s after the close: closed without waiting, with the log of the writes",
+                self.conn.size(),
+                grace.as_secs()
+            );
+            return;
+        }
+        // The wait of sqlx can end before every connection it closes is closed in SQLite (above), and its count of
+        // connections can stay above zero with none left. SQLite itself says when the last one is gone: a connection
+        // alone to the file removes the log at its close only then. It is tried again until the log is gone, within the
+        // grace; past it the log stays, and SQLite writes it back at the next open.
+        let options = self.conn.connect_options();
+        let wal = std::path::PathBuf::from(format!("{}-wal", options.get_filename().display()));
+        while wal.exists() {
+            // A connection that comes back to the pool during the close stays open in it, as the wait of sqlx ends with the
+            // last permit, which that connection gives back: a close again takes it, within the grace.
+            let remaining = grace.saturating_sub(started.elapsed());
+            let _ = tokio::time::timeout(remaining, self.conn.close()).await;
+            match SqliteConnection::connect_with(&options).await {
+                Ok(mut alone) => {
+                    let _ = sqlx::query("SELECT COUNT(*) FROM sqlite_master")
+                        .fetch_all(&mut alone)
+                        .await;
+                    let _ = alone.close().await;
+                }
+                Err(err) => {
+                    tracing::warn!("Last connection of SQLite at close failed: {err}");
+                    return;
+                }
+            }
+            if !wal.exists() {
+                break;
+            }
+            if started.elapsed() > grace {
+                tracing::warn!(
+                    "Other connections of SQLite still open {} s after the close: the log of the writes stays",
+                    grace.as_secs()
+                );
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     pub async fn reset(&self) -> Result<(), SqliteMigrationError> {
@@ -342,11 +412,28 @@ pub mod test_utils {
             url: new_test_db_persist_path(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let registry = Registry::new();
         SqliteDb::try_from_config(&config, &registry)
             .await
             .expect("Expect it to be created")
+    }
+
+    /// The write lock of SQLite held by another connection of the pool, as by the write of another request, until
+    /// release_the_write_lock. A transaction that has read and then writes gets "database is locked" at once from SQLite
+    /// while it is held, without busy_timeout; one whose first statement writes waits for it.
+    pub async fn hold_the_write_lock(db: &SqliteDb) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+        let mut holder = db.get_conn().acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        holder
+    }
+
+    pub async fn release_the_write_lock(mut holder: sqlx::pool::PoolConnection<sqlx::Sqlite>) {
+        sqlx::query("COMMIT").execute(&mut *holder).await.unwrap();
     }
 }
 
@@ -368,6 +455,7 @@ mod tests {
             url: new_test_db_persist_path(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let registry = Registry::new();
         let db = SqliteDb::try_from_config(&config, &registry)
@@ -386,12 +474,48 @@ mod tests {
         assert_eq!(name, "migrations");
     }
 
+    // Each connection keeps its own page cache: built with SQLITE_ENABLE_MEMORY_MANAGEMENT, as libsqlite3-sys builds it
+    // unless .cargo/config.toml says otherwise, SQLite shares one page cache among all the connections of the process,
+    // and a connection whose share another one has taken drops each page right after reading it.
+    #[tokio::test]
+    async fn each_connection_keeps_its_own_page_cache() {
+        let db = test_utils::get_new_sqlite_db().await;
+        let options: Vec<String> =
+            sqlx::query_scalar("SELECT compile_options FROM pragma_compile_options")
+                .fetch_all(&db.conn)
+                .await
+                .unwrap();
+        assert!(
+            !options
+                .iter()
+                .any(|option| option == "ENABLE_MEMORY_MANAGEMENT"),
+            "{options:?}"
+        );
+    }
+
+    // Each connection of the pool reads with the page cache of 2000 KiB of SQLite: a connection keeps the pages it has
+    // read, so with 8000 KiB each the pool of up to 10 connections would hold up to about 80000 KiB of them.
+    #[tokio::test]
+    async fn each_connection_of_the_pool_has_a_page_cache_of_2000_kib() {
+        let db = test_utils::get_new_sqlite_db().await;
+        let mut first = db.conn.acquire().await.unwrap();
+        let mut second = db.conn.acquire().await.unwrap();
+        for conn in [&mut first, &mut second] {
+            let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+                .fetch_one(&mut **conn)
+                .await
+                .unwrap();
+            assert_eq!(cache_size, -2000);
+        }
+    }
+
     #[tokio::test]
     async fn test_it_initializes_and_validates() {
         let config: SqliteDBConfig = SqliteDBConfig {
             url: new_test_db_persist_path(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let registry = Registry::new();
         let db = SqliteDb::try_from_config(&config, &registry)
@@ -417,6 +541,7 @@ mod tests {
             url: test_db_path.clone(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let registry = Registry::new();
         let db = SqliteDb::try_from_config(&config, &registry)
@@ -439,6 +564,7 @@ mod tests {
             url: test_db_path,
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Validate,
+            ..Default::default()
         };
         let registry = Registry::new();
         let _ = SqliteDb::try_from_config(&config, &registry)
@@ -453,6 +579,7 @@ mod tests {
             url: test_db_path.clone(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let registry = Registry::new();
         let db = SqliteDb::try_from_config(&config, &registry)
@@ -483,6 +610,7 @@ mod tests {
             url: test_db_path,
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Validate,
+            ..Default::default()
         };
 
         let result = SqliteDb::try_from_config(&config, &registry).await;
@@ -501,6 +629,7 @@ mod tests {
             url: test_db_path.clone(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let db = SqliteDb::try_from_config(&config, &Registry::new())
             .await
@@ -532,6 +661,7 @@ mod tests {
             url: test_db_path,
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Validate,
+            ..Default::default()
         };
 
         let result = SqliteDb::try_from_config(&config, &Registry::new()).await;
@@ -550,6 +680,7 @@ mod tests {
             url: test_db_path.clone(),
             hash_type: MigrationHash::MD5,
             migration_mode: MigrationMode::Apply,
+            ..Default::default()
         };
         let db = SqliteDb::try_from_config(&config, &Registry::new())
             .await

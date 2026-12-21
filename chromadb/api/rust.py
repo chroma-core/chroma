@@ -44,6 +44,8 @@ from chromadb.api.types import (
     ReadLevel,
     Schema,
     SearchResult,
+    serialize_metadata,
+    deserialize_metadata,
 )
 
 # TODO(hammadb): Unify imports across types vs root __init__.py
@@ -52,7 +54,7 @@ from chromadb.execution.expression.plan import Search
 import chromadb_rust_bindings
 
 
-from typing import Optional, Sequence, List, Dict, Any, Tuple, NoReturn
+from typing import Optional, Sequence, List, Dict, Any, Tuple, cast
 from overrides import override
 from uuid import UUID
 import json
@@ -114,10 +116,13 @@ class RustBindingsAPI(ServerAPI):
             if migration_mode == "apply"
             else chromadb_rust_bindings.MigrationMode.Validate
         )
+        # In process the database keeps the rollback journal (journal_mode delete): a client may share its folder with other
+        # processes, as a child of multiprocessing, where the WAL of the server, alone with its folder, fails.
         sqlite_config = chromadb_rust_bindings.SqliteDBConfig(
             hash_type=hash_type_bindings,
             migration_mode=migration_mode_bindings,
             url=sqlite_persist_path,
+            journal_mode=chromadb_rust_bindings.JournalMode.Delete,
         )
 
         self.bindings = chromadb_rust_bindings.Bindings(
@@ -125,6 +130,8 @@ class RustBindingsAPI(ServerAPI):
             sqlite_db_config=sqlite_config,
             persist_path=persist_path,
             hnsw_cache_size=self.hnsw_cache_size,
+            hnsw_min_save_interval_seconds=self._system.settings.chroma_hnsw_min_save_interval_seconds,
+            spann_block_cache_mib=self._system.settings.chroma_spann_block_cache_mib,
         )
 
     @override
@@ -212,6 +219,8 @@ class RustBindingsAPI(ServerAPI):
                 dimension=collection.dimension,
                 tenant=collection.tenant,
                 database=collection.database,
+                version=collection.version,
+                log_position=collection.log_position,
             )
             for collection in collections
         ]
@@ -265,6 +274,8 @@ class RustBindingsAPI(ServerAPI):
             dimension=collection.dimension,
             tenant=collection.tenant,
             database=collection.database,
+            version=collection.version,
+            log_position=collection.log_position,
         )
         return collection_model
 
@@ -285,6 +296,8 @@ class RustBindingsAPI(ServerAPI):
             dimension=collection.dimension,
             tenant=collection.tenant,
             database=collection.database,
+            version=collection.version,
+            log_position=collection.log_position,
         )
 
     @override
@@ -306,6 +319,8 @@ class RustBindingsAPI(ServerAPI):
             dimension=collection.dimension,
             tenant=collection.tenant,
             database=collection.database,
+            version=collection.version,
+            log_position=collection.log_position,
         )
 
     @override
@@ -359,8 +374,20 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> CollectionModel:
-        raise NotImplementedError(
-            "Collection forking is not implemented for Local Chroma"
+        collection = self.bindings.fork_collection(
+            str(collection_id), new_name, tenant, database
+        )
+        return CollectionModel(
+            id=collection.id,
+            name=collection.name,
+            configuration_json=collection.configuration,
+            serialized_schema=collection.schema,
+            metadata=collection.metadata,
+            dimension=collection.dimension,
+            tenant=collection.tenant,
+            database=collection.database,
+            version=collection.version,
+            log_position=collection.log_position,
         )
 
     @override
@@ -370,7 +397,7 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> int:
-        raise NotImplementedError("Fork count is not implemented for Local Chroma")
+        return self.bindings.count_forks(str(collection_id), tenant, database)
 
     @override
     def _get_indexing_status(
@@ -390,7 +417,29 @@ class RustBindingsAPI(ServerAPI):
         database: str = DEFAULT_DATABASE,
         read_level: ReadLevel = ReadLevel.INDEX_AND_WAL,
     ) -> SearchResult:
-        raise NotImplementedError("Search is not implemented for Local Chroma")
+        response = json.loads(
+            self.bindings.search(
+                str(collection_id),
+                json.dumps(
+                    {
+                        "searches": [search.to_dict() for search in searches],
+                        "read_level": read_level,
+                    }
+                ),
+                tenant,
+                database,
+            )
+        )
+        response["metadatas"] = [
+            [
+                deserialize_metadata(metadata) if metadata is not None else None
+                for metadata in batch
+            ]
+            if batch is not None
+            else None
+            for batch in response["metadatas"]
+        ]
+        return SearchResult(response)
 
     @override
     def _count(
@@ -455,6 +504,7 @@ class RustBindingsAPI(ServerAPI):
             database,
         )
 
+        metadatas = rust_response.metadatas
         return GetResult(
             ids=rust_response.ids,
             embeddings=rust_response.embeddings,
@@ -462,7 +512,12 @@ class RustBindingsAPI(ServerAPI):
             uris=rust_response.uris,
             included=include,
             data=None,
-            metadatas=rust_response.metadatas,
+            metadatas=cast(
+                Metadatas,
+                [deserialize_metadata(metadata) for metadata in metadatas],
+            )
+            if metadatas is not None
+            else None,
         )
 
     @override
@@ -491,7 +546,9 @@ class RustBindingsAPI(ServerAPI):
             ids,
             str(collection_id),
             embeddings,
-            metadatas,
+            [serialize_metadata(metadata) for metadata in metadatas]
+            if metadatas is not None
+            else None,
             documents,
             uris,
             tenant,
@@ -525,7 +582,9 @@ class RustBindingsAPI(ServerAPI):
             str(collection_id),
             ids,
             embeddings,
-            metadatas,
+            [serialize_metadata(metadata) for metadata in metadatas]
+            if metadatas is not None
+            else None,
             documents,
             uris,
             tenant,
@@ -548,7 +607,9 @@ class RustBindingsAPI(ServerAPI):
             str(collection_id),
             ids,
             embeddings,
-            metadatas,
+            [serialize_metadata(metadata) for metadata in metadatas]
+            if metadatas is not None
+            else None,
             documents,
             uris,
             tenant,
@@ -597,6 +658,7 @@ class RustBindingsAPI(ServerAPI):
             database,
         )
 
+        metadatas = rust_response.metadatas
         return QueryResult(
             ids=rust_response.ids,
             embeddings=rust_response.embeddings,
@@ -604,7 +666,17 @@ class RustBindingsAPI(ServerAPI):
             uris=rust_response.uris,
             included=include,
             data=None,
-            metadatas=rust_response.metadatas,
+            metadatas=cast(
+                List[Metadatas],
+                [
+                    [deserialize_metadata(metadata) for metadata in batch]
+                    if batch is not None
+                    else None
+                    for batch in metadatas
+                ],
+            )
+            if metadatas is not None
+            else None,
             distances=rust_response.distances,
         )
 
@@ -638,16 +710,11 @@ class RustBindingsAPI(ServerAPI):
 
         return DeleteResult(deleted=deleted)
 
+    # The conditional transactions of distributed Chroma, through the bindings of the frontend, as the HTTP client
+    # goes through its routes: the transaction is the state the bindings keep.
     @override
     def _begin_conditional_transaction(self) -> object:
-        self._unsupported_conditional_transactions()
-
-    def _unsupported_conditional_transactions(self) -> NoReturn:
-        raise NotImplementedError(
-            "Conditional transactions are only supported when connecting "
-            "to a Chroma server via HttpClient. The Rust bindings "
-            "(embedded mode) do not support conditional transaction operations."
-        )
+        return self.bindings.begin_conditional_transaction()
 
     @override
     def _conditional_get(
@@ -663,7 +730,34 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> GetResult:
-        self._unsupported_conditional_transactions()
+        rust_response = self.bindings.conditional_get(
+            transaction,
+            str(collection_id),
+            ids,
+            json.dumps(where) if where else None,
+            limit,
+            offset or 0,
+            json.dumps(where_document) if where_document else None,
+            include,
+            tenant,
+            database,
+        )
+
+        metadatas = rust_response.metadatas
+        return GetResult(
+            ids=rust_response.ids,
+            embeddings=rust_response.embeddings,
+            documents=rust_response.documents,
+            uris=rust_response.uris,
+            included=include,
+            data=None,
+            metadatas=cast(
+                Metadatas,
+                [deserialize_metadata(metadata) for metadata in metadatas],
+            )
+            if metadatas is not None
+            else None,
+        )
 
     @override
     def _conditional_add(
@@ -678,7 +772,19 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> bool:
-        self._unsupported_conditional_transactions()
+        return self.bindings.conditional_add(
+            transaction,
+            ids,
+            str(collection_id),
+            embeddings,
+            [serialize_metadata(metadata) for metadata in metadatas]
+            if metadatas is not None
+            else None,
+            documents,
+            uris,
+            tenant,
+            database,
+        )
 
     @override
     def _conditional_update(
@@ -693,7 +799,19 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> bool:
-        self._unsupported_conditional_transactions()
+        return self.bindings.conditional_update(
+            transaction,
+            str(collection_id),
+            ids,
+            embeddings,
+            [serialize_metadata(metadata) for metadata in metadatas]
+            if metadatas is not None
+            else None,
+            documents,
+            uris,
+            tenant,
+            database,
+        )
 
     @override
     def _conditional_upsert(
@@ -708,7 +826,19 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> bool:
-        self._unsupported_conditional_transactions()
+        return self.bindings.conditional_upsert(
+            transaction,
+            str(collection_id),
+            ids,
+            embeddings,
+            [serialize_metadata(metadata) for metadata in metadatas]
+            if metadatas is not None
+            else None,
+            documents,
+            uris,
+            tenant,
+            database,
+        )
 
     @override
     def _conditional_delete(
@@ -719,14 +849,29 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> bool:
-        self._unsupported_conditional_transactions()
+        return self.bindings.conditional_delete(
+            transaction,
+            str(collection_id),
+            ids,
+            tenant,
+            database,
+        )
 
     @override
     def _conditional_commit(
         self,
         transaction: object,
     ) -> ConditionalCommitResult:
-        self._unsupported_conditional_transactions()
+        result = self.bindings.conditional_commit(transaction)
+        return ConditionalCommitResult(
+            first_inserted_record_offset=result.first_inserted_record_offset,
+            record_count=result.record_count,
+        )
+
+    def _wait_for_hnsw_save(self, collection_id: UUID) -> None:
+        """For tests that read the files of an index or the log right after a write: the save of the index that the
+        write started in the background, then the purge of the log that comes after it."""
+        self.bindings._wait_for_hnsw_save(str(collection_id))
 
     @override
     def reset(self) -> bool:
@@ -744,6 +889,8 @@ class RustBindingsAPI(ServerAPI):
     def get_max_batch_size(self) -> int:
         return self.bindings.get_max_batch_size()
 
+    # The attached functions of the single node, as FastAPI calls the routes of the server: the bindings return the
+    # JSON of the HTTP responses, read here as FastAPI reads them.
     @override
     def attach_function(
         self,
@@ -755,11 +902,32 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> Tuple["AttachedFunction", bool]:
-        """Attached functions are not supported in the Rust bindings (local embedded mode)."""
-        raise NotImplementedError(
-            "Attached functions are only supported when connecting to a Chroma server via HttpClient. "
-            "The Rust bindings (embedded mode) do not support attached function operations."
+        from chromadb.api.models.AttachedFunction import AttachedFunction
+
+        resp_json = json.loads(
+            self.bindings.attach_function(
+                str(input_collection_id),
+                name,
+                function_id,
+                output_collection,
+                json.dumps(params) if params is not None else None,
+                tenant,
+                database,
+            )
         )
+        attached_function = AttachedFunction(
+            client=self,
+            id=UUID(resp_json["attached_function"]["id"]),
+            name=resp_json["attached_function"]["name"],
+            function_name=resp_json["attached_function"]["function_name"],
+            input_collection_id=input_collection_id,
+            output_collection=output_collection,
+            params=params,
+            tenant=tenant,
+            database=database,
+        )
+        created = resp_json.get("created", True)
+        return (attached_function, created)
 
     @override
     def get_attached_function(
@@ -769,10 +937,24 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> "AttachedFunction":
-        """Attached functions are not supported in the Rust bindings (local embedded mode)."""
-        raise NotImplementedError(
-            "Attached functions are only supported when connecting to a Chroma server via HttpClient. "
-            "The Rust bindings (embedded mode) do not support attached function operations."
+        from chromadb.api.models.AttachedFunction import AttachedFunction
+
+        resp_json = json.loads(
+            self.bindings.get_attached_function(
+                str(input_collection_id), name, tenant, database
+            )
+        )
+        af = resp_json["attached_function"]
+        return AttachedFunction(
+            client=self,
+            id=UUID(af["id"]),
+            name=af["name"],
+            function_name=af["function_name"],
+            input_collection_id=input_collection_id,
+            output_collection=af["output_collection"],
+            params=af.get("params"),
+            tenant=tenant,
+            database=database,
         )
 
     @override
@@ -784,11 +966,30 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> Tuple["AttachedFunction", bool]:
-        """Attached functions are not supported in the Rust bindings (local embedded mode)."""
-        raise NotImplementedError(
-            "Attached functions are only supported when connecting to a Chroma server via HttpClient. "
-            "The Rust bindings (embedded mode) do not support attached function operations."
+        from chromadb.api.models.AttachedFunction import AttachedFunction
+
+        resp_json = json.loads(
+            self.bindings.add_attached_function_input(
+                str(existing_input_collection_id),
+                name,
+                str(new_input_collection_id),
+                tenant,
+                database,
+            )
         )
+        attached_function = AttachedFunction(
+            client=self,
+            id=UUID(resp_json["attached_function"]["id"]),
+            name=resp_json["attached_function"]["name"],
+            function_name=resp_json["attached_function"]["function_name"],
+            input_collection_id=new_input_collection_id,
+            output_collection=resp_json["attached_function"]["output_collection"],
+            params=resp_json["attached_function"].get("params"),
+            tenant=tenant,
+            database=database,
+        )
+        created = resp_json.get("created", True)
+        return (attached_function, created)
 
     @override
     def detach_function(
@@ -799,11 +1000,12 @@ class RustBindingsAPI(ServerAPI):
         tenant: str = DEFAULT_TENANT,
         database: str = DEFAULT_DATABASE,
     ) -> bool:
-        """Attached functions are not supported in the Rust bindings (local embedded mode)."""
-        raise NotImplementedError(
-            "Attached functions are only supported when connecting to a Chroma server via HttpClient. "
-            "The Rust bindings (embedded mode) do not support attached function operations."
+        resp_json = json.loads(
+            self.bindings.detach_function(
+                str(input_collection_id), name, delete_output, tenant, database
+            )
         )
+        return cast(bool, resp_json["success"])
 
     # TODO: Remove this if it's not planned to be used
     @override

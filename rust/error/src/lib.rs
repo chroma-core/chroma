@@ -147,6 +147,10 @@ pub trait ChromaError: Error + Send {
     fn should_trace_error(&self) -> bool {
         true
     }
+    /// The seconds after which a request refused for now may be sent again, for the header Retry-After of its answer.
+    fn retry_after(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl Error for Box<dyn ChromaError> {}
@@ -154,6 +158,9 @@ impl Error for Box<dyn ChromaError> {}
 impl ChromaError for Box<dyn ChromaError> {
     fn code(&self) -> ErrorCodes {
         self.as_ref().code()
+    }
+    fn retry_after(&self) -> Option<u64> {
+        self.as_ref().retry_after()
     }
 }
 

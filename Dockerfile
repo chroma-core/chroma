@@ -48,6 +48,7 @@ WORKDIR /chroma
 
 # Copy only package build inputs so unrelated repository files do not
 # invalidate the wheel build layer.
+COPY ./.cargo ./.cargo
 COPY ./Cargo.toml ./Cargo.toml
 COPY ./Cargo.lock ./Cargo.lock
 COPY ./LICENSE ./LICENSE

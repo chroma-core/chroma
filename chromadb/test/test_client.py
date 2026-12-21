@@ -1,9 +1,14 @@
 import asyncio
+import subprocess
+import sys
+import threading
+import time
 from typing import Any, Awaitable, Callable, Generator, cast, Dict, Tuple
 from unittest.mock import MagicMock, patch
 import chromadb
 from chromadb.config import Settings, System
 from chromadb.api import ClientAPI
+from chromadb.errors import InternalError
 import chromadb.server.fastapi
 from chromadb.api.fastapi import FastAPI
 import pytest
@@ -323,6 +328,106 @@ def test_client_close_idempotent() -> None:
         # Third close should also be safe
         client.close()
 
+        client.clear_system_cache()
+
+
+def test_a_second_client_on_a_folder_in_use_waits_then_is_refused() -> None:
+    """One program at a time uses a data folder (single node): a second client on a folder that another holds waits
+    30 s, while the other threads of the program go on, then is refused with the folder in its message. Once the
+    folder is free, a new client opens it."""
+    if os.environ.get("CHROMA_INTEGRATION_TEST_ONLY"):
+        pytest.skip("Integration test only")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        first = chromadb.PersistentClient(path=tmpdir)
+        first.create_collection("test_collection").add(ids=["id1"], documents=["doc1"])
+        first_system = first._system
+        # The next client is a new one on the same folder, not the one the process shares.
+        first.clear_system_cache()
+
+        outcome: Dict[str, Any] = {}
+
+        def second() -> None:
+            started = time.monotonic()
+            try:
+                chromadb.PersistentClient(path=tmpdir)
+            except Exception as e:
+                outcome["error"] = e
+            outcome["waited"] = time.monotonic() - started
+
+        thread = threading.Thread(target=second)
+        thread.start()
+        ticks = 0
+        while thread.is_alive():
+            ticks += 1
+            time.sleep(0.1)
+        thread.join()
+
+        assert outcome["waited"] >= 30, outcome
+        assert ticks >= 100, ticks
+        assert isinstance(outcome.get("error"), InternalError), outcome
+        assert tmpdir in str(outcome["error"]), outcome
+
+        first_system.stop()
+        client = chromadb.PersistentClient(path=tmpdir)
+        assert client.get_collection("test_collection").count() == 1
+        client.close()
+        client.clear_system_cache()
+
+
+def test_a_persistent_client_saves_its_index_at_every_sync_threshold_by_default() -> None:
+    """With the default Settings, a PersistentClient saves the HNSW index of a collection at every hnsw:sync_threshold:
+    the position of its vector segment in max_seq_id follows the records written. The saves are written
+    in the background, so the position is waited for, up to 10 s."""
+    if os.environ.get("CHROMA_INTEGRATION_TEST_ONLY"):
+        pytest.skip("Integration test only")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        client = chromadb.PersistentClient(path=tmpdir)
+        collection = client.create_collection(
+            "saves",
+            embedding_function=None,
+            configuration={"hnsw": {"sync_threshold": 2}},
+        )
+        for first in (0, 2, 4):
+            collection.add(
+                ids=[f"id{first}", f"id{first + 1}"],
+                embeddings=[[float(first), 1.0, 2.0], [float(first + 1), 1.0, 2.0]],
+            )
+
+        database = os.path.join(tmpdir, "chroma.sqlite3")
+        # The position is read in a process of its own. The client writes with the SQLite of its Rust bindings, and
+        # the POSIX locks on the file belong to the process: a connection of the sqlite3 module in this process does
+        # not see them, takes the journal of a write in progress for one left by a crash, and as a read-only connection
+        # fails with SQLITE_READONLY_ROLLBACK ("attempt to write a readonly database").
+        read_position = (
+            "import sqlite3, sys\n"
+            "connection = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True, timeout=5)\n"
+            "row = connection.execute(\n"
+            "    'SELECT CAST(m.seq_id AS INTEGER) FROM max_seq_id m JOIN segments s ON s.id = m.segment_id '\n"
+            "    \"WHERE s.scope = 'VECTOR' AND s.collection = ?\",\n"
+            "    (sys.argv[2],),\n"
+            ").fetchone()\n"
+            "connection.close()\n"
+            "print(row[0] if row else 0)\n"
+        )
+
+        def saved() -> int:
+            done = subprocess.run(
+                [sys.executable, "-c", read_position, database, str(collection.id)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert done.returncode == 0, done.stderr
+            return int(done.stdout)
+
+        deadline = time.time() + 10
+        while saved() < 6 and time.time() < deadline:
+            time.sleep(0.1)
+        position = saved()
+        assert position == 6, f"the position of the vector segment is {position}, not the 6 records written"
+        client.close()
         client.clear_system_cache()
 
 

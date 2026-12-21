@@ -5,9 +5,12 @@ Tests the task creation, execution, and removal functionality
 for automatically processing collections.
 """
 
+import contextlib
 import functools
 import io
 import json
+import os
+import sqlite3
 import pytest
 import time
 import urllib.parse
@@ -128,26 +131,47 @@ def _wait_for_wqs_failure_count(
     expected_failure_count: int,
     timeout_seconds: float = 180.0,
 ) -> None:
-    parquet = pytest.importorskip("pyarrow.parquet")
+    # The single node keeps the queue of the asynchronous functions in the rows of
+    # attached_functions of its SQLite database, not in workqueue_state.parquet as
+    # distributed Chroma: against it the failure count is read from the database
+    # of the server under test, given by CHROMA_SQLITE_PATH. Without it, from
+    # workqueue_state.parquet on MinIO, as distributed Chroma keeps it.
+    path = os.environ.get("CHROMA_SQLITE_PATH")
+    parquet = None if path else pytest.importorskip("pyarrow.parquet")
 
-    deadline = time.monotonic() + timeout_seconds
-    last_failure_count = None
-    while time.monotonic() < deadline:
+    def failure_count() -> Optional[int]:
+        if path:
+            with contextlib.closing(
+                sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            ) as conn:
+                row = conn.execute(
+                    "SELECT failure_count FROM attached_functions "
+                    "WHERE id = ? AND input_collection_id = ?",
+                    (function_id, input_collection_id),
+                ).fetchone()
+            return None if row is None else cast(int, row[0])
         body = _minio_get_object(MINIO_BUCKET, "workqueue_state.parquet")
         if body is not None:
-            rows = parquet.read_table(io.BytesIO(body)).to_pylist()
-            for row in rows:
+            for row in parquet.read_table(io.BytesIO(body)).to_pylist():
                 if (
                     row["fn_id"] == function_id
                     and row["input_coll_id"] == input_collection_id
                 ):
-                    last_failure_count = row["failure_count"]
-                    if last_failure_count >= expected_failure_count:
-                        return
+                    return cast(int, row["failure_count"])
+        return None
+
+    deadline = time.monotonic() + timeout_seconds
+    last_failure_count = None
+    while time.monotonic() < deadline:
+        count = failure_count()
+        if count is not None:
+            last_failure_count = count
+            if last_failure_count >= expected_failure_count:
+                return
         sleep(5)
 
     pytest.fail(
-        "Timed out waiting for WQS failure count "
+        "Timed out waiting for the failure count "
         f"for function={function_id}, input_collection={input_collection_id}. "
         f"Expected at least {expected_failure_count}, observed {last_failure_count!r}"
     )

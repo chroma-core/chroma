@@ -77,7 +77,7 @@ fn error_name(err: &(dyn ChromaError + 'static)) -> &'static str {
             Some(ConditionalCommitError::Backoff)
         ) || matches!(
             source.downcast_ref::<PushLogsError>(),
-            Some(PushLogsError::Backoff | PushLogsError::BackoffCompaction)
+            Some(PushLogsError::Backoff | PushLogsError::BackoffCompaction { .. })
         )
     }) {
         return BACKOFF_ERROR_NAME;
@@ -93,7 +93,28 @@ impl IntoResponse for ServerError {
             error: error_name(self.0.as_ref()).to_string(),
             message: self.0.to_string(),
         };
+        let retry_after = self.0.retry_after();
 
-        (status_code, Json(error)).into_response()
+        let mut response = (status_code, Json(error)).into_response();
+        // A write refused by the log of the single node says when to send it again; distributed Chroma does not.
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chroma_types::QueryError;
+
+    // The clients start a transaction again on this name, as the Python client in conditional().run().
+    #[test]
+    fn a_stale_read_answers_its_name() {
+        let stale = QueryError::from(StaleReadError::version_purged(5, "changed"));
+        assert_eq!(error_name(&stale), STALE_READ_ERROR_NAME);
     }
 }

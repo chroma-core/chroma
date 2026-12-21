@@ -33,7 +33,7 @@ use chroma_types::{
     InternalCollectionConfiguration, InternalUpdateCollectionConfiguration, ListCollectionsRequest,
     ListCollectionsResponse, ListDatabasesRequest, ListDatabasesResponse, QueryRequest,
     QueryRequestPayload, QueryResponse, Schema, SearchRequest, SearchRequestPayload,
-    SearchResponse, UpdateCollectionPayload, UpdateCollectionRecordsPayload,
+    SearchResponse, ServerInfo, UpdateCollectionPayload, UpdateCollectionRecordsPayload,
     UpdateCollectionRecordsResponse, UpdateCollectionResponse, UpdateTenantRequest,
     UpdateTenantResponse, UpsertCollectionRecordsPayload, UpsertCollectionRecordsResponse,
 };
@@ -66,7 +66,9 @@ use crate::{
     auth::{AuthenticateAndAuthorize, AuthzAction, AuthzResource},
     config::FrontendServerConfig,
     quota::{Action, QuotaEnforcer, QuotaPayload},
-    server_middleware::{always_json_errors_middleware, default_json_content_type_middleware},
+    server_middleware::{
+        always_json_errors_middleware, default_json_content_type_middleware, no_store_middleware,
+    },
     traced_json::TracedJson,
     types::errors::{ErrorResponse, ServerError, ValidationError},
     Frontend,
@@ -434,6 +436,8 @@ impl FrontendServer {
 
             app = app.layer(cors_builder);
         }
+        // Outermost, so that it also covers the answers of the layers above.
+        let app = app.layer(axum::middleware::from_fn(no_store_middleware));
 
         let addr = format!("{}:{}", listen_address, port);
         tracing::info!(%addr, "Frontend server listening on address");
@@ -532,6 +536,10 @@ impl SystemState for FrontendServer {
         // TODO: Decide on how to handle versioning across python / rust frontend
         // for now return a hardcoded version
         "1.0.0".to_string()
+    }
+
+    fn server_info(&self) -> Option<ServerInfo> {
+        self.config.server_info.clone()
     }
 
     fn auth(&self) -> &dyn AuthenticateAndAuthorize {
@@ -1389,11 +1397,14 @@ async fn create_collection(
     let payload_clone = payload.clone();
 
     let configuration = match payload_clone.configuration {
-        Some(c) => Some(InternalCollectionConfiguration::try_from_config(
-            c,
-            server.config.frontend.default_knn_index,
-            payload_clone.metadata,
-        )?),
+        Some(c) => {
+            let knn_index = server.frontend.knn_index_for(c.spann.is_some());
+            Some(InternalCollectionConfiguration::try_from_config(
+                c,
+                knn_index,
+                payload_clone.metadata,
+            )?)
+        }
         None => Some(InternalCollectionConfiguration::try_from_config(
             CollectionConfiguration::default(),
             server.config.frontend.default_knn_index,
@@ -2009,10 +2020,18 @@ async fn collection_add(
     let database_name = DatabaseName::new(&database).ok_or_else(|| {
         ValidationError::InvalidArgument("database name must be at least 3 characters".to_string())
     })?;
-    let collection = server
-        .frontend
-        .get_cached_collection_for_tenant(database_name, collection_id, &tenant)
-        .await?;
+    // The schema only for an enforcer that reads it: a collection without a dimension, before its first write, is
+    // not cached, so this read goes to the catalog.
+    let collection = if server.quota_enforcer.uses_schema() {
+        Some(
+            server
+                .frontend
+                .get_cached_collection_for_tenant(database_name, collection_id, &tenant)
+                .await?,
+        )
+    } else {
+        None
+    };
 
     let mut quota_payload = QuotaPayload::new(Action::Add, tenant.clone(), api_token);
     quota_payload = quota_payload.with_ids(&payload.ids);
@@ -2029,7 +2048,10 @@ async fn collection_add(
         quota_payload = quota_payload.with_uris(uris);
     }
     quota_payload = quota_payload.with_collection_uuid(collection_id);
-    if let Some(ref schema) = collection.schema {
+    if let Some(schema) = collection
+        .as_ref()
+        .and_then(|collection| collection.schema.as_ref())
+    {
         quota_payload = quota_payload.with_schema(schema);
     }
     let _ = server.quota_enforcer.enforce(&quota_payload).await?;
@@ -2155,10 +2177,18 @@ async fn collection_update(
     let database_name = DatabaseName::new(&database).ok_or_else(|| {
         ValidationError::InvalidArgument("database name must be at least 3 characters".to_string())
     })?;
-    let collection = server
-        .frontend
-        .get_cached_collection_for_tenant(database_name, collection_id, &tenant)
-        .await?;
+    // The schema only for an enforcer that reads it: a collection without a dimension, before its first write, is
+    // not cached, so this read goes to the catalog.
+    let collection = if server.quota_enforcer.uses_schema() {
+        Some(
+            server
+                .frontend
+                .get_cached_collection_for_tenant(database_name, collection_id, &tenant)
+                .await?,
+        )
+    } else {
+        None
+    };
 
     let mut quota_payload = QuotaPayload::new(Action::Update, tenant.clone(), api_token);
     quota_payload = quota_payload.with_ids(&payload.ids);
@@ -2176,7 +2206,10 @@ async fn collection_update(
     if let Some(uris) = &payload.uris {
         quota_payload = quota_payload.with_uris(uris);
     }
-    if let Some(ref schema) = collection.schema {
+    if let Some(schema) = collection
+        .as_ref()
+        .and_then(|collection| collection.schema.as_ref())
+    {
         quota_payload = quota_payload.with_schema(schema);
     }
     let _ = server.quota_enforcer.enforce(&quota_payload).await?;
@@ -2304,10 +2337,18 @@ async fn collection_upsert(
     let database_name = DatabaseName::new(&database).ok_or_else(|| {
         ValidationError::InvalidArgument("database name must be at least 3 characters".to_string())
     })?;
-    let collection = server
-        .frontend
-        .get_cached_collection_for_tenant(database_name, collection_id, &tenant)
-        .await?;
+    // The schema only for an enforcer that reads it: a collection without a dimension, before its first write, is
+    // not cached, so this read goes to the catalog.
+    let collection = if server.quota_enforcer.uses_schema() {
+        Some(
+            server
+                .frontend
+                .get_cached_collection_for_tenant(database_name, collection_id, &tenant)
+                .await?,
+        )
+    } else {
+        None
+    };
 
     let mut quota_payload = QuotaPayload::new(Action::Upsert, tenant.clone(), api_token);
     quota_payload = quota_payload.with_ids(&payload.ids);
@@ -2323,7 +2364,10 @@ async fn collection_upsert(
         quota_payload = quota_payload.with_uris(uris);
     }
     quota_payload = quota_payload.with_collection_uuid(collection_id);
-    if let Some(ref schema) = collection.schema {
+    if let Some(schema) = collection
+        .as_ref()
+        .and_then(|collection| collection.schema.as_ref())
+    {
         quota_payload = quota_payload.with_schema(schema);
     }
     let _ = server.quota_enforcer.enforce(&quota_payload).await?;
@@ -4039,10 +4083,26 @@ mod tests {
     use crate::{config::FrontendServerConfig, Frontend, FrontendServer};
     use chroma_config::{registry::Registry, Configurable};
     use chroma_system::System;
+    use chroma_types::ServerInfo;
     use reqwest::{Client, Method, RequestBuilder, StatusCode};
     use std::sync::Arc;
 
-    async fn test_server(mut config: FrontendServerConfig) -> u16 {
+    async fn test_server(config: FrontendServerConfig) -> u16 {
+        test_server_with_auth(config, Arc::new(())).await
+    }
+
+    async fn test_server_with_auth(
+        config: FrontendServerConfig,
+        auth: Arc<dyn crate::auth::AuthenticateAndAuthorize>,
+    ) -> u16 {
+        test_server_with(config, auth, Arc::new(())).await
+    }
+
+    async fn test_server_with(
+        mut config: FrontendServerConfig,
+        auth: Arc<dyn crate::auth::AuthenticateAndAuthorize>,
+        quota_enforcer: Arc<dyn crate::quota::QuotaEnforcer>,
+    ) -> u16 {
         let registry = Registry::new();
         let system = System::new();
 
@@ -4056,8 +4116,8 @@ mod tests {
             config,
             frontend,
             vec![],
-            Arc::new(()),
-            Arc::new(()),
+            auth,
+            quota_enforcer,
             System::new(),
         );
 
@@ -4094,6 +4154,270 @@ mod tests {
 
     fn multi_region_database() -> &'static str {
         "topology+multiregiondb"
+    }
+
+    #[tokio::test]
+    async fn test_pre_flight_checks_server_block() {
+        async fn pre_flight_checks(config: FrontendServerConfig) -> serde_json::Value {
+            let port = test_server(config).await;
+            Client::new()
+                .get(format!("http://127.0.0.1:{port}/api/v2/pre-flight-checks"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap()
+        }
+
+        // Without the block, the two fields and nothing else.
+        let config = FrontendServerConfig::single_node_default();
+        let answer = pre_flight_checks(config.clone()).await;
+        let max_batch_size = answer["max_batch_size"].clone();
+        assert!(max_batch_size.as_u64().unwrap() > 0);
+        assert_eq!(
+            answer,
+            serde_json::json!({"max_batch_size": max_batch_size, "supports_base64_encoding": true})
+        );
+
+        // Without authentication, the block goes to everyone.
+        let mut config = config;
+        config.server_info = Some(ServerInfo {
+            name: "Chroma".to_string(),
+            version: "1.4.4".to_string(),
+            features: vec!["sparse_vector_index".to_string(), "fork".to_string()],
+        });
+        assert_eq!(
+            pre_flight_checks(config).await,
+            serde_json::json!({
+                "max_batch_size": max_batch_size,
+                "supports_base64_encoding": true,
+                "server": {
+                    "name": "Chroma",
+                    "version": "1.4.4",
+                    "features": ["sparse_vector_index", "fork"],
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pre_flight_checks_server_block_only_with_a_valid_key() {
+        let mut config = FrontendServerConfig::single_node_default();
+        config.server_authn_credentials = Some("key-a".to_string());
+        config.server_info = Some(ServerInfo {
+            name: "Chroma".to_string(),
+            version: "1.4.4".to_string(),
+            features: vec!["api_keys".to_string()],
+        });
+        let auth = crate::token_auth::TokenAuthentication::from_config(&config)
+            .unwrap()
+            .unwrap();
+        let port = test_server_with_auth(config, Arc::new(auth)).await;
+        let pre_flight_checks = move |key: Option<&'static str>| async move {
+            let mut request =
+                Client::new().get(format!("http://127.0.0.1:{port}/api/v2/pre-flight-checks"));
+            if let Some(key) = key {
+                request = request.header("x-chroma-token", key);
+            }
+            let response = request.send().await.unwrap();
+            // Never a 401: a client asks before it knows how to authenticate.
+            assert_eq!(response.status(), StatusCode::OK);
+            response.json::<serde_json::Value>().await.unwrap()
+        };
+        // Without a valid key, the answer without the block.
+        let chroma = pre_flight_checks(None).await;
+        let max_batch_size = chroma["max_batch_size"].clone();
+        assert_eq!(
+            chroma,
+            serde_json::json!({"max_batch_size": max_batch_size, "supports_base64_encoding": true})
+        );
+        assert_eq!(pre_flight_checks(Some("key-b")).await, chroma);
+        assert_eq!(
+            pre_flight_checks(Some("key-a")).await,
+            serde_json::json!({
+                "max_batch_size": max_batch_size,
+                "supports_base64_encoding": true,
+                "server": {
+                    "name": "Chroma",
+                    "version": "1.4.4",
+                    "features": ["api_keys"],
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_api_answers_are_never_cached() {
+        let mut config = FrontendServerConfig::single_node_default();
+        config.server_authn_credentials = Some("key-a".to_string());
+        let auth = crate::token_auth::TokenAuthentication::from_config(&config)
+            .unwrap()
+            .unwrap();
+        let port = test_server_with_auth(config, Arc::new(auth)).await;
+        // With and without a key, and for an error: every answer depends on the key.
+        for (path, key) in [
+            ("/api/v2/auth/identity", Some("key-a")),
+            ("/api/v2/auth/identity", None),
+            ("/api/v2/pre-flight-checks", Some("key-a")),
+            ("/api/v2/pre-flight-checks", None),
+            ("/api/v2/heartbeat", None),
+            ("/api/v2/no-such-route", None),
+        ] {
+            let mut request = Client::new().get(format!("http://127.0.0.1:{port}{path}"));
+            if let Some(key) = key {
+                request = request.header("x-chroma-token", key);
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(
+                response.headers()[reqwest::header::CACHE_CONTROL],
+                "no-store",
+                "{path} with key {key:?}, status {}",
+                response.status()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resource_name_on_a_single_node() {
+        let port = test_server(FrontendServerConfig::single_node_default()).await;
+        let client = Client::new();
+        let base = format!("http://127.0.0.1:{port}/api/v2");
+        let tenant = {
+            let (client, base) = (&client, &base);
+            move || async move {
+                client
+                    .get(format!("{base}/tenants/default_tenant"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<serde_json::Value>()
+                    .await
+                    .unwrap()
+            }
+        };
+        let set = |tenant: &'static str, resource_name: &'static str| {
+            client
+                .patch(format!("{base}/tenants/{tenant}"))
+                .json(&serde_json::json!({ "resource_name": resource_name }))
+                .send()
+        };
+
+        assert_eq!(tenant().await["resource_name"], serde_json::Value::Null);
+
+        let response = set("default_tenant", "resource").await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(tenant().await["resource_name"], "resource");
+        // As Chroma Cloud: the resource name of a tenant is set once.
+        let response = set("default_tenant", "another").await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"error": "ChromaError", "message": "Failed to set resource name"})
+        );
+        assert_eq!(tenant().await["resource_name"], "resource");
+        let response = set("no_such_tenant", "another").await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    // A quota enforcer that reads the schema, as on Chroma Cloud: it notes whether the payload brought one.
+    struct SchemaQuota(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::quota::QuotaEnforcer for SchemaQuota {
+        fn enforce<'a>(
+            &'a self,
+            payload: &'a crate::quota::QuotaPayload<'a>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            Option<crate::quota::QuotaOverrides>,
+                            crate::quota::QuotaEnforcerError,
+                        >,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            if payload.schema.is_some() {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Box::pin(std::future::ready(Ok(None)))
+        }
+    }
+
+    // The reads of the catalog for a collection during its first add, as the cache of collections counts them.
+    async fn catalog_reads_of_a_first_add(
+        quota_enforcer: Arc<dyn crate::quota::QuotaEnforcer>,
+    ) -> usize {
+        let port = test_server_with(
+            FrontendServerConfig::single_node_default(),
+            Arc::new(()),
+            quota_enforcer,
+        )
+        .await;
+        let client = Client::new();
+        let base = format!(
+            "http://127.0.0.1:{port}/api/v2/tenants/default_tenant/databases/default_database/collections"
+        );
+        let created = client
+            .post(&base)
+            .json(&serde_json::json!({"name": format!("first-add-{}", uuid::Uuid::new_v4())}))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        let collection_id = chroma_types::CollectionUuid(uuid::Uuid::parse_str(&id).unwrap());
+        let misses = || {
+            crate::get_collection_with_segments_provider::CATALOG_READS
+                .lock()
+                .unwrap()
+                .get(&collection_id)
+                .copied()
+                .unwrap_or_default()
+        };
+        let before = misses();
+        client
+            .post(format!("{base}/{id}/add"))
+            .json(&serde_json::json!({"ids": ["a", "b"], "embeddings": [[1.0, 0.0], [0.0, 1.0]]}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        misses() - before
+    }
+
+    #[tokio::test]
+    async fn test_writes_read_the_collection_for_the_quota_only_when_it_uses_the_schema() {
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let with_schema = catalog_reads_of_a_first_add(Arc::new(SchemaQuota(seen.clone()))).await;
+        // As on Chroma Cloud, an enforcer that reads the schema gets it.
+        assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
+        // The single node, whose enforcer reads nothing, saves that read of the catalog.
+        let single_node = catalog_reads_of_a_first_add(Arc::new(())).await;
+        assert_eq!(single_node + 1, with_schema);
+    }
+
+    #[test]
+    fn test_openapi_describes_the_server_block() {
+        use utoipa::OpenApi;
+        let openapi = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+        let schemas = &openapi["components"]["schemas"];
+        // max_batch_size and supports_base64_encoding stay required, the block is optional.
+        assert_eq!(
+            schemas["ChecklistResponse"]["required"],
+            serde_json::json!(["max_batch_size", "supports_base64_encoding"])
+        );
+        assert!(schemas["ChecklistResponse"]["properties"]["server"].is_object());
+        assert_eq!(
+            schemas["ServerInfo"]["required"],
+            serde_json::json!(["name", "version", "features"])
+        );
     }
 
     #[tokio::test]

@@ -44,6 +44,8 @@ pub enum Collections {
     DatabaseId,
     ConfigJsonStr,
     SchemaStr,
+    Version,
+    CompactionFailureCount,
 }
 
 #[derive(Iden)]
@@ -53,6 +55,7 @@ pub enum Segments {
     Type,
     Scope,
     Collection,
+    FilePaths,
 }
 
 #[derive(Iden)]

@@ -1,4 +1,6 @@
 allow_reset: true
+enable_transactions: true
+enable_log_scouting: true
 sqlitedb:
   url: "./chroma_integration_test_tmp_dir/chroma.sqlite3"
 collections_with_segments_provider:

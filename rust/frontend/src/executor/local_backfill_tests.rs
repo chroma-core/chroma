@@ -158,14 +158,18 @@ impl Fixture {
             .await
             .unwrap();
         }
-        let compactor =
-            LocalCompactionManager::try_from_config(&LocalCompactionManagerConfig {}, &registry)
-                .await
-                .unwrap();
+        let compactor = LocalCompactionManager::try_from_config(
+            &LocalCompactionManagerConfig::default(),
+            &registry,
+        )
+        .await
+        .unwrap();
         let system = System::new();
         let handle = system.start_component(compactor);
         Self {
-            executor: LocalExecutor::new(manager, db.clone(), handle),
+            executor: LocalExecutor::new(manager, db.clone(), handle).with_log(Some(
+                SqliteLog::new(db.clone(), "default".into(), "default".into()),
+            )),
             db,
             sysdb,
             segments: CollectionAndSegments {
@@ -253,10 +257,8 @@ async fn backfill_and_purge_error_matrix_logs_failures_and_retries() {
                     .contains("Error constructing hnsw segment reader"),
                 "{error}"
             );
-        } else if purge_fails {
-            let error = result.err().unwrap();
-            assert!(error.to_string().contains("Error purging logs"), "{error}");
         } else {
+            // A purge that fails leaves the log as it is: the read answers, and the error is in the log of the server.
             result.unwrap();
         }
         assert_eq!(
@@ -283,18 +285,37 @@ async fn backfill_and_purge_error_matrix_logs_failures_and_retries() {
         let replay_attempts = u64::from(!pin_fails);
         assert_eq!(f.metrics.counts(), (replay_attempts, 1));
 
-        // Repair the failure and prove failed attempts remain eligible for retry.
+        // Repair the failure and prove failed attempts remain eligible for retry: the next write asks for the
+        // backfill and the purge again, which a read of a replayed instance does not do.
         f.segments.collection.dimension = None;
         f.sysdb.add_collection(f.segments.collection.clone());
         sqlx::query("DROP TRIGGER IF EXISTS reject_purge")
             .execute(f.db.get_conn())
             .await
             .unwrap();
-        f.executor
-            .try_backfill_collection(&f.segments)
-            .await
+        let sqlite_log = SqliteLog::new(f.db.clone(), "default".into(), "default".into());
+        sqlite_log
+            .init_compactor_handle(f.executor.compactor_handle.clone())
             .unwrap();
-        assert_eq!(f.offsets().await, vec![3, 4]);
+        let mut log = Log::Sqlite(sqlite_log);
+        log.push_logs(
+            &f.segments.collection.tenant,
+            chroma_types::DatabaseName::new(f.segments.collection.database.clone()).unwrap(),
+            f.segments.collection.collection_id,
+            vec![OperationRecord {
+                id: "retry".into(),
+                embedding: Some(vec![5.0; 3]),
+                encoding: Some(chroma_types::ScalarEncoding::FLOAT32),
+                document: None,
+                metadata: None,
+                operation: Operation::Add,
+            }],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.offsets().await, vec![3, 4, 5]);
         assert_eq!(
             f.metrics.counts(),
             (replay_attempts + 1, if purge_fails { 2 } else { 1 })
@@ -342,6 +363,105 @@ async fn stopped_compactor_reports_request_failures() {
         output.contains("Failed to purge logs after backfill attempt"),
         "{output}"
     );
+    f.stop().await;
+}
+
+// A read of an instance that has replayed its log does not reach the compactor: it waits behind no
+// backfill or purge of the writes. With the compactor stopped, the read still answers.
+#[tokio::test]
+async fn a_read_of_a_replayed_instance_does_not_wait_for_the_compactor() {
+    let mut f = Fixture::new().await;
+    f.segments.collection.dimension = Some(3);
+    f.sysdb.add_collection(f.segments.collection.clone());
+    // As in repeated_reads_skip_replay_and_inspection_but_eviction_replays_tail: the record with no vector would keep
+    // the replay from completing.
+    sqlx::query("DELETE FROM embeddings_queue WHERE seq_id = 4")
+        .execute(f.db.get_conn())
+        .await
+        .unwrap();
+    f.executor
+        .try_backfill_collection(&f.segments)
+        .await
+        .unwrap()
+        .unwrap();
+    f.executor.compactor_handle.stop();
+    f.executor.compactor_handle.join().await.unwrap();
+    f.compactor_joined = true;
+    let reader = f
+        .executor
+        .try_backfill_collection(&f.segments)
+        .await
+        .expect("a read of a replayed instance must not need the compactor");
+    assert!(reader.is_some());
+    f.stop().await;
+}
+
+// A get with embeddings reads them from the index and the tail of the log at its snapshot of SQLite: with the index holding
+// every record of the snapshot, and with SQLite ahead of the index, as while a write's backfill has committed its records
+// and not yet applied them, it does not reach the compactor, here stopped; nor does a count, which reads only SQLite.
+#[tokio::test]
+async fn a_read_does_not_wait_for_a_backfill_when_the_index_is_behind_its_snapshot() {
+    use chroma_types::operator::Scan;
+    let mut f = Fixture::new().await;
+    f.segments.collection.dimension = Some(3);
+    f.sysdb.add_collection(f.segments.collection.clone());
+    sqlx::query("DELETE FROM embeddings_queue WHERE seq_id = 4")
+        .execute(f.db.get_conn())
+        .await
+        .unwrap();
+    f.executor
+        .try_backfill_collection(&f.segments)
+        .await
+        .unwrap()
+        .unwrap();
+    f.executor.compactor_handle.stop();
+    f.executor.compactor_handle.join().await.unwrap();
+    f.compactor_joined = true;
+    let scan = Scan {
+        collection_and_segments: f.segments.clone(),
+        shard_index: 0,
+        num_shards: 1,
+        log_upper_bound_offset: 0,
+    };
+    let get = Get {
+        scan: scan.clone(),
+        filter: Filter {
+            query_ids: None,
+            where_clause: None,
+        },
+        limit: Limit {
+            offset: 0,
+            limit: None,
+        },
+        proj: Projection {
+            embedding: true,
+            document: false,
+            metadata: false,
+        },
+    };
+    Box::pin(f.executor.get(get.clone(), |_| async { unreachable!() }))
+        .await
+        .expect("the index holds every record of the snapshot: no backfill");
+    sqlx::query("UPDATE max_seq_id SET seq_id = 5 WHERE segment_id = ?")
+        .bind(f.segments.metadata_segment.id.to_string())
+        .execute(f.db.get_conn())
+        .await
+        .unwrap();
+    Box::pin(f.executor.get(get.clone(), |_| async { unreachable!() }))
+        .await
+        .expect(
+            "SQLite ahead of the index: the get reads the tail of the log, without the compactor",
+        );
+    f.executor
+        .count(
+            chroma_types::plan::Count {
+                scan,
+                read_level: chroma_types::plan::ReadLevel::IndexAndWal,
+            },
+            |_| async { unreachable!() },
+        )
+        .await
+        .expect("a count reads only SQLite: no backfill");
     f.stop().await;
 }
 
@@ -544,15 +664,13 @@ async fn repeated_reads_skip_replay_and_inspection_but_eviction_replays_tail() {
         },
     };
     assert_eq!(f.metrics.counts(), (0, 0));
-    f.executor
-        .get(get.clone(), |_| async { unreachable!() })
+    Box::pin(f.executor.get(get.clone(), |_| async { unreachable!() }))
         .await
         .unwrap();
     assert_eq!(f.metrics.counts(), (1, 1));
     for _ in 0..10 {
         let mut executor = f.executor.clone();
-        let records = executor
-            .get(get.clone(), |_| async { unreachable!() })
+        let records = Box::pin(executor.get(get.clone(), |_| async { unreachable!() }))
             .await
             .unwrap();
         assert_eq!(records.result.records[0].embedding, Some(vec![4.0; 3]));
@@ -600,4 +718,98 @@ async fn repeated_reads_skip_replay_and_inspection_but_eviction_replays_tail() {
         "reload replays the unpersisted tail without reinspecting a checkpoint with no purge work"
     );
     f.stop().await;
+}
+
+// As for an HNSW collection, repeated reads of a SPANN collection with nothing new in its log do no replay. A replay goes
+// through the compactor, behind the writes of every collection, and reads the catalog and the log.
+#[tokio::test]
+async fn repeated_reads_of_a_spann_collection_skip_replay() {
+    use chroma_types::{
+        AddCollectionRecordsRequest, CountRequest, CreateCollectionRequest, DatabaseName,
+        GetRequest,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let registry = Registry::new();
+    let metrics = MetricCapture::new(&registry);
+    let mut config = crate::config::FrontendConfig::sqlite_in_memory();
+    config.sqlitedb.as_mut().unwrap().url =
+        Some(root.path().join("chroma.sqlite3").to_str().unwrap().into());
+    config.segment_manager.as_mut().unwrap().persist_path =
+        Some(root.path().to_str().unwrap().into());
+    config.executor =
+        super::super::config::ExecutorConfig::Local(super::super::config::LocalExecutorConfig {
+            spann: true,
+            ..Default::default()
+        });
+    let mut frontend = crate::impls::service_based_frontend::ServiceBasedFrontend::try_from_config(
+        &(config, System::new()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    let collection_id = frontend
+        .create_collection(
+            CreateCollectionRequest::try_new(
+                "default_tenant".to_string(),
+                DatabaseName::new("default_database").unwrap(),
+                "spann-replays".to_string(),
+                None,
+                None,
+                Some(Schema::new_default(KnnIndex::Spann)),
+                false,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .collection_id;
+    frontend
+        .add(
+            AddCollectionRecordsRequest::try_new(
+                "default_tenant".to_string(),
+                "default_database".to_string(),
+                collection_id,
+                (0..10).map(|i| format!("r{i}")).collect(),
+                (0..10).map(|i| vec![i as f32, 1.0]).collect(),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let get = || {
+        GetRequest::try_new(
+            "default_tenant".to_string(),
+            "default_database".to_string(),
+            collection_id,
+            None,
+            None,
+            None,
+            0,
+            chroma_types::IncludeList(vec![chroma_types::Include::Embedding]),
+        )
+        .unwrap()
+    };
+    let count = || {
+        CountRequest::try_new(
+            "default_tenant".to_string(),
+            "default_database".to_string(),
+            collection_id,
+            chroma_types::plan::ReadLevel::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(frontend.get(get()).await.unwrap().ids.len(), 10);
+    let before = metrics.counts().0;
+    for _ in 0..5 {
+        assert_eq!(frontend.get(get()).await.unwrap().ids.len(), 10);
+        assert_eq!(frontend.count(count()).await.unwrap(), 10);
+    }
+    assert_eq!(
+        metrics.counts().0,
+        before,
+        "reads with nothing new in the log must do no replay"
+    );
 }

@@ -33,10 +33,16 @@ class SharedSystemClient:
             new_system = System(settings)
             cls._identifier_to_system[identifier] = new_system
 
-            new_system.instance(ProductTelemetryClient)
-            new_system.instance(ServerAPI)
+            try:
+                new_system.instance(ProductTelemetryClient)
+                new_system.instance(ServerAPI)
 
-            new_system.start()
+                new_system.start()
+            except BaseException:
+                # A system that did not start is not kept: the next client with these settings starts a new one,
+                # for example once another program has let go of the data folder.
+                cls._identifier_to_system.pop(identifier, None)
+                raise
         else:
             previous_system = cls._identifier_to_system[identifier]
 
@@ -184,10 +190,10 @@ class SharedSystemClient:
         if not api_keys:
             return None
 
-        # log if multiple viable api keys found
+        # log if multiple viable api keys found, without any part of the keys
         if len(api_keys) > 1:
             logger.info(
-                f"Multiple Chroma Cloud clients found, using API key starting with {api_keys[0][:8]}..."
+                "Multiple Chroma Cloud clients found, using the API key of the first one."
             )
 
         return api_keys[0]

@@ -194,6 +194,23 @@ impl ChromaError for ResetError {
 pub struct ChecklistResponse {
     pub max_batch_size: u32,
     pub supports_base64_encoding: bool,
+    /// The server that answers, when it says it: with API keys, only to a request with a valid key. Without it
+    /// the answer has only the other fields, as from distributed Chroma.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerInfo>,
+}
+
+/// The server behind the API, for the clients that adapt to it.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct ServerInfo {
+    /// The name of the server, such as `Chroma`.
+    pub name: String,
+    /// The version of the server, which `/api/v2/version` does not give.
+    pub version: String,
+    /// What the server has that not every server has, such as `sparse_vector_index`, `bm25`, `search`,
+    /// `fork` and `api_keys`.
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -1044,6 +1061,9 @@ pub enum UpdateCollectionError {
     SpannNotImplemented,
     #[error("Could not serialize schema: {0}")]
     Schema(#[source] serde_json::Error),
+    // The message of distributed Chroma (go/pkg/sysdb/coordinator/model/collection_configuration.go).
+    #[error("trying to update hnsw config but schema has spann")]
+    HnswUpdateOfSpann,
 }
 
 impl ChromaError for UpdateCollectionError {
@@ -1057,6 +1077,7 @@ impl ChromaError for UpdateCollectionError {
             UpdateCollectionError::InvalidConfig(_) => ErrorCodes::InvalidArgument,
             UpdateCollectionError::SpannNotImplemented => ErrorCodes::InvalidArgument,
             UpdateCollectionError::Schema(_) => ErrorCodes::Internal,
+            UpdateCollectionError::HnswUpdateOfSpann => ErrorCodes::InvalidArgument,
         }
     }
 }
@@ -1454,6 +1475,13 @@ impl ChromaError for AddCollectionRecordsError {
             AddCollectionRecordsError::Other(err) => err.code(),
         }
     }
+
+    fn retry_after(&self) -> Option<u64> {
+        match self {
+            AddCollectionRecordsError::Other(err) => err.retry_after(),
+            _ => None,
+        }
+    }
 }
 
 ////////////////////////// UpdateCollectionRecords //////////////////////////
@@ -1547,6 +1575,13 @@ impl ChromaError for UpdateCollectionRecordsError {
             UpdateCollectionRecordsError::Backoff => ErrorCodes::ResourceExhausted,
             UpdateCollectionRecordsError::InvalidDatabaseName => ErrorCodes::InvalidArgument,
             UpdateCollectionRecordsError::Other(err) => err.code(),
+        }
+    }
+
+    fn retry_after(&self) -> Option<u64> {
+        match self {
+            UpdateCollectionRecordsError::Other(err) => err.retry_after(),
+            _ => None,
         }
     }
 }
@@ -1643,6 +1678,13 @@ impl ChromaError for UpsertCollectionRecordsError {
             UpsertCollectionRecordsError::Backoff => ErrorCodes::ResourceExhausted,
             UpsertCollectionRecordsError::InvalidDatabaseName => ErrorCodes::InvalidArgument,
             UpsertCollectionRecordsError::Other(err) => err.code(),
+        }
+    }
+
+    fn retry_after(&self) -> Option<u64> {
+        match self {
+            UpsertCollectionRecordsError::Other(err) => err.retry_after(),
+            _ => None,
         }
     }
 }
@@ -1753,6 +1795,13 @@ impl ChromaError for DeleteCollectionRecordsError {
             DeleteCollectionRecordsError::Backoff => ErrorCodes::ResourceExhausted,
             DeleteCollectionRecordsError::InvalidDatabaseName => ErrorCodes::InvalidArgument,
             DeleteCollectionRecordsError::Internal(err) => err.code(),
+        }
+    }
+
+    fn retry_after(&self) -> Option<u64> {
+        match self {
+            DeleteCollectionRecordsError::Internal(err) => err.retry_after(),
+            _ => None,
         }
     }
 }
@@ -2592,7 +2641,8 @@ impl From<(SearchResult, Vec<SearchPayload>)> for SearchResponse {
 pub enum QueryError {
     #[error("Error executing plan: {0}")]
     Executor(#[from] ExecutorError),
-    #[error(transparent)]
+    // Not transparent: the name of the error goes by its chain of sources, which has to hold it.
+    #[error("{0}")]
     StaleRead(#[from] StaleReadError),
     #[error(transparent)]
     Other(#[from] Box<dyn ChromaError>),

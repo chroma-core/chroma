@@ -34,6 +34,8 @@ async fn fixture() -> (
     )
     .await
     .unwrap();
+    // These tests save at every sync_threshold, whatever the default.
+    writer.index.set_save_interval(Duration::ZERO).await;
     (root, sqlite, collection, segment, writer)
 }
 
@@ -260,6 +262,7 @@ proptest! {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let (root, sqlite, collection, segment, mut writer) = fixture().await;
             writer.apply_log_chunk(Chunk::new(vec![record(42, 1, 0)].into())).await.unwrap();
+            writer.index.wait_for_save().await;
             let mut guard = writer.index.inner.write().await;
             guard.id_map.max_seq_id = Some(42);
             drop(persist(guard).await.unwrap());
@@ -372,6 +375,60 @@ async fn initialized_files_without_pickle_are_valid_until_first_persist() {
     );
 }
 
+// A power cut before the first save: the files that the creation of the index wrote with no sync come back empty or
+// cut, with no pickle and no position in SQLite. Nothing of them was published, so the index is built again from the
+// log, without reading them.
+#[tokio::test]
+async fn files_cut_by_a_power_cut_before_the_first_save_are_built_again() {
+    for keep in [0, 7] {
+        let (root, sqlite, collection, segment, mut writer) = fixture().await;
+        writer
+            .apply_log_chunk(Chunk::new(vec![record(1, 1, 0)].into()))
+            .await
+            .unwrap();
+        writer.index.close().await;
+        drop(writer);
+        let folder = root.path().join(segment.id.to_string());
+        for name in HNSW_INDEX_FILES {
+            let bytes = std::fs::read(folder.join(name)).unwrap();
+            std::fs::write(folder.join(name), &bytes[..keep.min(bytes.len())]).unwrap();
+        }
+        let persist_path = Some(root.path().to_str().unwrap().to_string());
+        let reader = LocalHnswSegmentReader::from_segment(
+            &collection,
+            &segment,
+            3,
+            persist_path.clone(),
+            sqlite.clone(),
+        )
+        .await;
+        assert!(
+            matches!(
+                reader,
+                Err(LocalHnswSegmentReaderError::UninitializedSegment)
+            ),
+            "reader with {keep} bytes"
+        );
+        let mut reopened =
+            LocalHnswSegmentWriter::from_segment(&collection, &segment, 3, persist_path, sqlite)
+                .await
+                .unwrap();
+        reopened
+            .apply_log_chunk(Chunk::new(vec![record(1, 1, 0), record(2, 2, 0)].into()))
+            .await
+            .unwrap();
+        let reader = LocalHnswSegmentReader::from_index(reopened.index.clone());
+        assert_eq!(
+            reader
+                .query_embedding(&[], vec![1.0; 3], 2)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
 // Simulate a process dying at each publication boundary without invoking a
 // destructor that could hide an incomplete checkpoint.
 #[tokio::test]
@@ -390,6 +447,7 @@ async fn interrupted_checkpoints_replay_add_update_and_delete() {
                     .apply_log_chunk(Chunk::new(vec![record(3, 9, 2)].into()))
                     .await
                     .unwrap();
+                writer.index.wait_for_save().await;
                 writer.index.inner.write().await.sync_threshold = 1000;
             }
             let tail = vec![record(4, 1, 2), record(5, 2, 3), record(6, 3, 0)];
@@ -477,6 +535,115 @@ async fn interrupted_checkpoints_replay_add_update_and_delete() {
             );
         }
     }
+}
+
+// A save cut by a kill after its native files and before its pickle: the journal, with the ID map of the save in it, is
+// written and synced, the four files written, the pickle still that of the save before.
+async fn save_native_files_only(writer: &LocalHnswSegmentWriter) {
+    let mut guard = writer.index.inner.write().await;
+    guard.id_map.checkpoint_seq_id = Some(guard.last_seen_seq_id);
+    let mut id_map = Vec::new();
+    serde_pickle::to_writer(&mut id_map, &guard.id_map, SerOptions::new()).unwrap();
+    let _permit = acquire_hnsw_files().await;
+    let files = HnswFiles(&guard.index);
+    files.0.open_fd().unwrap();
+    files
+        .0
+        .write_persist_journal_file(METADATA_FILE, &id_map)
+        .unwrap();
+    files.0.save().unwrap();
+}
+
+// After a save cut between its native files and its pickle, the replay of the log puts the records where they were:
+// the index does not keep a deleted slot for each record written after the last pickle.
+#[tokio::test]
+async fn a_save_cut_before_its_pickle_leaves_no_deleted_slots() {
+    let (root, sqlite, collection, segment, mut writer) = fixture().await;
+    writer.index.inner.write().await.sync_threshold = 1;
+    writer
+        .apply_log_chunk(Chunk::new(vec![record(1, 1, 0), record(2, 2, 0)].into()))
+        .await
+        .unwrap();
+    writer.index.inner.write().await.sync_threshold = 1000;
+    let tail = vec![record(3, 3, 0), record(4, 4, 0), record(5, 5, 0)];
+    writer
+        .apply_log_chunk(Chunk::new(tail.clone().into()))
+        .await
+        .unwrap();
+    save_native_files_only(&writer).await;
+    writer.index.close().await;
+    drop(writer);
+    let persist_path = Some(root.path().to_str().unwrap().to_string());
+    let mut reopened = LocalHnswSegmentWriter::from_segment(
+        &collection,
+        &segment,
+        3,
+        persist_path,
+        sqlite.clone(),
+    )
+    .await
+    .unwrap();
+    reopened
+        .apply_log_chunk(Chunk::new(tail.into()))
+        .await
+        .unwrap();
+    let guard = reopened.index.inner.read().await;
+    assert_eq!(guard.index.len(), 5);
+    assert_eq!(
+        guard.index.len_with_deleted(),
+        5,
+        "deleted slots left by the replay"
+    );
+}
+
+// A record deleted after the last pickle, in a save cut before its pickle, and added again after the save: the replay
+// adds it again, though the native files hold its old label as deleted and the pickle still maps the record to it.
+#[tokio::test]
+async fn a_record_deleted_in_a_save_cut_before_its_pickle_and_added_again_replays() {
+    let (root, sqlite, collection, segment, mut writer) = fixture().await;
+    writer.index.inner.write().await.sync_threshold = 1;
+    writer
+        .apply_log_chunk(Chunk::new(vec![record(1, 1, 0), record(2, 2, 0)].into()))
+        .await
+        .unwrap();
+    writer.index.inner.write().await.sync_threshold = 1000;
+    writer
+        .apply_log_chunk(Chunk::new(vec![record(3, 1, 3)].into()))
+        .await
+        .unwrap();
+    save_native_files_only(&writer).await;
+    let tail = vec![record(3, 1, 3), record(4, 1, 0)];
+    writer.index.close().await;
+    drop(writer);
+    let persist_path = Some(root.path().to_str().unwrap().to_string());
+    let mut reopened = LocalHnswSegmentWriter::from_segment(
+        &collection,
+        &segment,
+        3,
+        persist_path.clone(),
+        sqlite.clone(),
+    )
+    .await
+    .unwrap();
+    // The tail is not in the log of SQLite, which a reader would replay: the replay is saved, so the reader finds it.
+    reopened.index.set_sync_threshold(1).await;
+    reopened
+        .apply_log_chunk(Chunk::new(tail.into()))
+        .await
+        .expect("the replay of a record deleted and added again");
+    reopened.index.close().await;
+    drop(reopened);
+    let reader =
+        LocalHnswSegmentReader::from_segment(&collection, &segment, 3, persist_path, sqlite)
+            .await
+            .unwrap();
+    assert_eq!(
+        reader
+            .get_embedding_by_user_id(&"1".to_string())
+            .await
+            .unwrap(),
+        vec![4.0; 3]
+    );
 }
 
 #[tokio::test]
@@ -624,6 +791,57 @@ async fn upper_level_links_require_a_neighbor_at_that_level() {
     assert!(inspect_persisted_hnsw_index(&folder).is_err());
 }
 
+/// The read calls of this thread so far, from the I/O accounting of Linux; reading them is one more.
+#[cfg(target_os = "linux")]
+fn read_calls() -> u64 {
+    use std::io::Read;
+    let mut io = [0; 1024];
+    let len = std::fs::File::open("/proc/thread-self/io")
+        .unwrap()
+        .read(&mut io)
+        .unwrap();
+    std::str::from_utf8(&io[..len])
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("syscr: "))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn validation_reads_each_index_file_at_once() {
+    let (root, _sqlite, _collection, segment, mut writer) = fixture().await;
+    let records = (1..=1000)
+        .map(|offset| {
+            let mut log = record(offset, 0, 0);
+            log.record.id = offset.to_string();
+            log
+        })
+        .collect::<Vec<_>>();
+    writer
+        .apply_log_chunk(Chunk::new(records.into()))
+        .await
+        .unwrap();
+    writer.index.wait_for_save().await;
+    drop(persist(writer.index.inner.write().await).await.unwrap());
+    writer.index.close().await;
+    drop(writer);
+    let folder = root.path().join(segment.id.to_string());
+    // Many pieces of the 8 KB of a BufReader.
+    assert!(
+        std::fs::metadata(folder.join("data_level0.bin"))
+            .unwrap()
+            .len()
+            > 16 * 8192
+    );
+    let before = read_calls();
+    persistence::validate_files(&folder, None).unwrap();
+    // header.bin, data_level0.bin and link_lists.bin.
+    assert_eq!(read_calls() - before - 1, 3);
+}
+
 #[tokio::test]
 async fn exhausted_labels_do_not_change_the_map_or_graph() {
     let (_root, _sqlite, _collection, _segment, mut writer) = fixture().await;
@@ -651,16 +869,18 @@ async fn checkpoint_offset_prevents_replaying_ignored_updates_after_restart() {
                     .apply_log_chunk(Chunk::new(vec![record(1, 9, 0)].into()))
                     .await
                     .unwrap();
+                writer.index.wait_for_save().await;
             }
             writer.index.inner.write().await.sync_threshold = 2;
             // The update is ignored because ID 1 does not exist until the add.
             let chunk = Chunk::new(vec![record(2, 1, 2), record(3, 1, 0)].into());
             sqlx::query("CREATE TRIGGER reject_checkpoint BEFORE INSERT ON max_seq_id BEGIN SELECT RAISE(ABORT, 'checkpoint failure'); END")
                 .execute(sqlite.get_conn()).await.unwrap();
-            assert!(matches!(
-                writer.apply_log_chunk(chunk.clone()).await,
-                Err(LocalHnswSegmentWriterError::MaxSeqIdUpdateError(_))
-            ));
+            // The save writes the files in the background and fails to publish its position in SQLite: the apply does
+            // not wait for it, and its error goes to the log of the server.
+            writer.apply_log_chunk(chunk.clone()).await.unwrap();
+            writer.index.wait_for_save().await;
+            assert!(writer.index.inner.read().await.recovery_checkpoint_pending);
             assert_eq!(
                 get_current_seq_id(&segment, &sqlite).await.unwrap(),
                 u64::from(existing_watermark)
@@ -915,6 +1135,7 @@ async fn checkpoint_validation_reuses_successful_saves_and_detects_external_chan
         .apply_log_chunk(Chunk::new(vec![record(1, 1, 0)].into()))
         .await
         .unwrap();
+    writer.index.wait_for_save().await;
     let path = root.path().join(segment.id.to_string());
     assert!(writer
         .index
@@ -931,6 +1152,7 @@ async fn checkpoint_validation_reuses_successful_saves_and_detects_external_chan
             .apply_log_chunk(Chunk::new(vec![record(offset, 1, 1)].into()))
             .await
             .unwrap();
+        writer.index.wait_for_save().await;
         assert!(
             !writer
                 .index
@@ -952,6 +1174,7 @@ async fn checkpoint_validation_reuses_successful_saves_and_detects_external_chan
         .apply_log_chunk(Chunk::new(vec![record(6, 1, 1)].into()))
         .await
         .unwrap();
+    writer.index.wait_for_save().await;
     assert!(writer
         .index
         .validate_persisted_checkpoint(&path, 0)
@@ -988,10 +1211,14 @@ async fn checkpoint_validation_reuses_successful_saves_and_detects_external_chan
     let saved = std::fs::read(&pickle).unwrap();
     std::fs::remove_file(&pickle).unwrap();
     std::fs::create_dir(&pickle).unwrap();
-    assert!(writer
+    // The save in the background fails: the apply does not wait for it, its error goes to the log of the server, and
+    // the next apply saves again.
+    writer
         .apply_log_chunk(Chunk::new(vec![record(7, 1, 1)].into()))
         .await
-        .is_err());
+        .unwrap();
+    writer.index.wait_for_save().await;
+    assert!(writer.index.inner.read().await.recovery_checkpoint_pending);
     assert!(writer
         .index
         .inner
@@ -1006,6 +1233,7 @@ async fn checkpoint_validation_reuses_successful_saves_and_detects_external_chan
         .apply_log_chunk(Chunk::new(vec![].into()))
         .await
         .unwrap();
+    writer.index.wait_for_save().await;
     assert!(writer
         .index
         .validate_persisted_checkpoint(&path, 0)
@@ -1016,4 +1244,272 @@ async fn checkpoint_validation_reuses_successful_saves_and_detects_external_chan
         .validate_persisted_checkpoint(&path, 0)
         .await
         .unwrap());
+}
+
+// A writer with the records 1-20 saved, then 21-60 and updates of 1-5 applied in memory only, and the records that the
+// log replays after the saved checkpoint.
+async fn journal_fixture() -> (
+    tempfile::TempDir,
+    SqliteDb,
+    Collection,
+    Segment,
+    LocalHnswSegmentWriter,
+    Vec<LogRecord>,
+) {
+    let (root, sqlite, collection, segment, mut writer) = fixture().await;
+    writer.index.inner.write().await.sync_threshold = 1;
+    let first: Vec<_> = (1..=20).map(|id| record(id, id as u8, 0)).collect();
+    writer
+        .apply_log_chunk(Chunk::new(first.into()))
+        .await
+        .unwrap();
+    writer.index.wait_for_save().await;
+    writer.index.inner.write().await.sync_threshold = 1000;
+    let tail: Vec<_> = (21..=60)
+        .map(|id| record(id, id as u8, 0))
+        .chain((61..=65).map(|offset| record(offset, (offset - 60) as u8, 2)))
+        .collect();
+    writer
+        .apply_log_chunk(Chunk::new(tail.clone().into()))
+        .await
+        .unwrap();
+    (root, sqlite, collection, segment, writer, tail)
+}
+
+// After a stop in a save of journal_fixture: the writer opens the collection, replays the log after the saved
+// checkpoint and saves; then the reader has all the records.
+async fn assert_journal_fixture_recovers(
+    root: &tempfile::TempDir,
+    sqlite: &SqliteDb,
+    collection: &Collection,
+    segment: &Segment,
+    tail: Vec<LogRecord>,
+) {
+    let folder = root.path().join(segment.id.to_string());
+    let persist_path = Some(root.path().to_str().unwrap().to_string());
+    let mut reopened = LocalHnswSegmentWriter::from_segment(
+        collection,
+        segment,
+        3,
+        persist_path.clone(),
+        sqlite.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(!folder.join(chroma_index::PERSIST_JOURNAL_FILE).exists());
+    reopened.index.inner.write().await.sync_threshold = 1;
+    reopened
+        .apply_log_chunk(Chunk::new(tail.into()))
+        .await
+        .unwrap();
+    reopened.index.close().await;
+    drop(reopened);
+    let reader =
+        LocalHnswSegmentReader::from_segment(collection, segment, 3, persist_path, sqlite.clone())
+            .await
+            .unwrap();
+    for id in 1..=60u8 {
+        let offset = if id <= 5 { 60 + id } else { id };
+        assert_eq!(
+            reader
+                .get_embedding_by_user_id(&id.to_string())
+                .await
+                .unwrap(),
+            vec![offset as f32; 3]
+        );
+    }
+    assert_eq!(reader.index.inner.read().await.index.len(), 60);
+    assert_eq!(get_current_seq_id(segment, sqlite).await.unwrap(), 65);
+}
+
+// A save cut by a stop after header.bin, as a kill -9 in the middle of it: the header of the new checkpoint, the other
+// files of the old one, which the validation of the files rejects. The journal of the save gives back the files of the
+// new checkpoint before anything reads them, whether the writer or the reader opens the collection first.
+#[tokio::test]
+async fn a_save_cut_after_its_header_is_mended_by_its_journal() {
+    for reader_first in [false, true] {
+        let (root, sqlite, collection, segment, writer, tail) = journal_fixture().await;
+        let folder = root.path().join(segment.id.to_string());
+        let cut = ["data_level0.bin", "length.bin", "link_lists.bin"];
+        let old: Vec<_> = cut
+            .iter()
+            .map(|name| std::fs::read(folder.join(name)).unwrap())
+            .collect();
+        {
+            let guard = writer.index.inner.write().await;
+            let _permit = acquire_hnsw_files().await;
+            let files = HnswFiles(&guard.index);
+            files.0.open_fd().unwrap();
+            files.0.write_persist_journal().unwrap();
+            files.0.save().unwrap();
+        }
+        writer.index.close().await;
+        drop(writer);
+        for (name, bytes) in cut.iter().zip(&old) {
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+        if reader_first {
+            let reader = LocalHnswSegmentReader::from_segment(
+                &collection,
+                &segment,
+                3,
+                Some(root.path().to_str().unwrap().to_string()),
+                sqlite.clone(),
+            )
+            .await
+            .unwrap();
+            assert!(!folder.join(chroma_index::PERSIST_JOURNAL_FILE).exists());
+            assert_eq!(
+                reader
+                    .get_embedding_by_user_id(&"20".to_string())
+                    .await
+                    .unwrap(),
+                vec![20.0; 3]
+            );
+        }
+        assert_journal_fixture_recovers(&root, &sqlite, &collection, &segment, tail).await;
+    }
+}
+
+// A save that fails in the middle, as on a full disk: hnswlib writes header.bin and fails on data_level0.bin, and the
+// journal of the save stays. The next load gives back the files of that save.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_save_that_fails_in_the_middle_leaves_its_journal() {
+    let (root, sqlite, collection, segment, writer, tail) = journal_fixture().await;
+    let folder = root.path().join(segment.id.to_string());
+    let data = folder.join("data_level0.bin");
+    let backup = folder.join("data_level0.backup");
+    std::fs::rename(&data, &backup).unwrap();
+    std::os::unix::fs::symlink("/dev/full", &data).unwrap();
+    assert!(persist(writer.index.inner.write().await).await.is_err());
+    assert!(folder.join(chroma_index::PERSIST_JOURNAL_FILE).exists());
+    std::fs::remove_file(&data).unwrap();
+    std::fs::rename(&backup, &data).unwrap();
+    writer.index.close().await;
+    drop(writer);
+    assert_journal_fixture_recovers(&root, &sqlite, &collection, &segment, tail).await;
+}
+
+async fn set_segment_position(sqlite: &SqliteDb, segment: &Segment, seq: u64) {
+    sqlx::query("UPDATE max_seq_id SET seq_id = ? WHERE segment_id = ?")
+        .bind(seq as i64)
+        .bind(segment.id.to_string())
+        .execute(sqlite.get_conn())
+        .await
+        .unwrap();
+}
+
+// The journal of a save of the writer, as a stop in the middle of persist leaves it, and its log position.
+async fn journal_of_a_cut_save(writer: &LocalHnswSegmentWriter) -> u64 {
+    let mut guard = writer.index.inner.write().await;
+    guard.id_map.checkpoint_seq_id = Some(guard.last_seen_seq_id);
+    let mut id_map = Vec::new();
+    serde_pickle::to_writer(&mut id_map, &guard.id_map, SerOptions::new()).unwrap();
+    let _permit = acquire_hnsw_files().await;
+    let files = HnswFiles(&guard.index);
+    files.0.open_fd().unwrap();
+    files
+        .0
+        .write_persist_journal_file(METADATA_FILE, &id_map)
+        .unwrap();
+    guard.last_seen_seq_id
+}
+
+// A save cut by a stop after its journal, the position in SQLite not moved yet: the journal reaches past it, and the
+// load applies it, so the writer has every record.
+#[tokio::test]
+async fn a_journal_newer_than_the_position_in_sqlite_is_applied() {
+    let (root, sqlite, collection, segment, writer, tail) = journal_fixture().await;
+    let saved = journal_of_a_cut_save(&writer).await;
+    assert!(get_current_seq_id(&segment, &sqlite).await.unwrap() < saved);
+    writer.index.close().await;
+    drop(writer);
+    let folder = root.path().join(segment.id.to_string());
+    assert_eq!(HnswIndex::persist_journals(&folder).unwrap().len(), 1);
+    assert_journal_fixture_recovers(&root, &sqlite, &collection, &segment, tail).await;
+}
+
+// The round trip with Chroma 1.5.9: a server stopped in the middle of a save leaves its journal; Chroma 1.5.9 opens the
+// folder, applies the log past it and saves the files and the ID map with no journal. When the current server opens the
+// folder again, the journal is older than the files: it is discarded, not applied over them, and the record of 1.5.9
+// stays.
+#[tokio::test]
+async fn a_journal_older_than_files_saved_by_chroma_1_5_9_is_discarded() {
+    let (root, sqlite, collection, segment, mut writer, _tail) = journal_fixture().await;
+    let folder = root.path().join(segment.id.to_string());
+    let saved = journal_of_a_cut_save(&writer).await;
+    // Chroma 1.5.9: a later record of the log, then the native files and the ID map saved with no journal.
+    writer
+        .apply_log_chunk(Chunk::new(vec![record(saved as i64 + 1, 1, 2)].into()))
+        .await
+        .unwrap();
+    {
+        let mut guard = writer.index.inner.write().await;
+        guard.id_map.checkpoint_seq_id = None;
+        guard.id_map.max_seq_id = Some(saved + 1);
+        let _permit = acquire_hnsw_files().await;
+        let files = HnswFiles(&guard.index);
+        files.0.open_fd().unwrap();
+        files.0.save().unwrap();
+        drop(files);
+        let mut id_map = Vec::new();
+        serde_pickle::to_writer(&mut id_map, &guard.id_map, SerOptions::new()).unwrap();
+        std::fs::write(folder.join(METADATA_FILE), id_map).unwrap();
+    }
+    set_segment_position(&sqlite, &segment, saved + 1).await;
+    writer.index.close().await;
+    drop(writer);
+    assert_eq!(HnswIndex::persist_journals(&folder).unwrap().len(), 1);
+    let persist_path = Some(root.path().to_str().unwrap().to_string());
+    let reader = LocalHnswSegmentReader::from_segment(
+        &collection,
+        &segment,
+        3,
+        persist_path,
+        sqlite.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(HnswIndex::persist_journals(&folder).unwrap().is_empty());
+    assert_eq!(
+        reader
+            .get_embedding_by_user_id(&"1".to_string())
+            .await
+            .unwrap(),
+        vec![(saved + 1) as f32; 3]
+    );
+}
+
+// A count or a get checks a flag of the collection and reads SQLite: the checks of a read on a
+// replayed instance answer while a backfill holds the write lock of the index for its apply and save.
+#[tokio::test]
+async fn the_checks_of_a_read_answer_while_a_backfill_holds_the_index() {
+    let (_root, _sqlite, _collection, _segment, writer) = fixture().await;
+    writer.index.set_replay_complete(true).await;
+    let index = writer.index.clone();
+    let backfill = writer.index.inner.write().await;
+    let checks = async {
+        index.ensure_usable().await.unwrap();
+        index.replay_complete().await
+    };
+    let replayed = tokio::time::timeout(std::time::Duration::from_secs(1), checks)
+        .await
+        .expect("the checks of a read must not wait for the write lock");
+    assert!(replayed);
+    drop(backfill);
+}
+
+// A deleted instance answers Deleted to a read at once, also while the write lock of the index is held.
+#[tokio::test]
+async fn a_read_of_a_deleted_index_answers_while_the_index_is_held() {
+    let (_root, _sqlite, _collection, _segment, writer) = fixture().await;
+    writer.index.mark_deleted().await;
+    let index = writer.index.clone();
+    let held = writer.index.inner.write().await;
+    let checked = tokio::time::timeout(std::time::Duration::from_secs(1), index.ensure_usable())
+        .await
+        .expect("the check of a read must not wait for the write lock");
+    assert!(matches!(checked, Err(LocalHnswSegmentWriterError::Deleted)));
+    drop(held);
 }

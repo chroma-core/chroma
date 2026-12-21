@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 mod client;
 mod commands;
 mod config_store;
@@ -91,6 +92,8 @@ pub fn chroma_cli(args: Vec<String>) {
     if result.is_err() {
         let error_message = result.err().unwrap().to_string();
         eprintln!("{}", error_message.red());
+        println!();
+        std::process::exit(1);
     }
 
     println!();

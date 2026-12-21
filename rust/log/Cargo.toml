@@ -3,8 +3,13 @@ name = "chroma-log"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Hooks that tests of other crates use to hold a write at a point of its way to the log.
+test-hooks = []
+
 [dependencies]
 async-trait = { workspace = true }
+backon = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -14,6 +19,7 @@ uuid = { workspace = true }
 tower = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 # Metadata must retain exact float values for equality filters after log replay.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 bytemuck = { workspace = true }
@@ -25,7 +31,9 @@ chroma-tracing = { workspace = true, features = ["grpc"] }
 chroma-api-types = { workspace = true }
 chroma-config = { workspace = true }
 chroma-error = { workspace = true, features = ["sqlx"] }
+chroma-blockstore = { workspace = true }
 chroma-segment = { workspace = true }
+chroma-storage = { workspace = true }
 chroma-system = { workspace = true }
 chroma-sysdb = { workspace = true }
 chroma-types = { workspace = true }
@@ -33,6 +41,7 @@ chroma-sqlite = { workspace = true }
 chroma-memberlist = { workspace = true }
 
 [dev-dependencies]
+chroma-segment = { workspace = true, features = ["test-hooks"] }
 tracing-subscriber = { workspace = true }
 tempfile = { workspace = true }
 proptest = { workspace = true }
