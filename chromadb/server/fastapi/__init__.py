@@ -52,6 +52,7 @@ from chromadb.errors import (
     ChromaError,
     InvalidDimensionException,
     InvalidHTTPVersion,
+    NotFoundError,
     RateLimitError,
     QuotaError,
 )
@@ -71,6 +72,7 @@ from chromadb.server.fastapi.types import (
 )
 from starlette.datastructures import Headers
 import logging
+from uuid import UUID
 
 from chromadb.telemetry.product.events import ServerStartEvent
 from chromadb.utils.fastapi import fastapi_json_response, string_to_uuid as _uuid
@@ -88,6 +90,17 @@ from chromadb.telemetry.opentelemetry import (
 from chromadb.types import Collection as CollectionModel
 
 logger = logging.getLogger(__name__)
+
+_COLLECTION_ID_ACTIONS = {
+    AuthzAction.ADD,
+    AuthzAction.COUNT,
+    AuthzAction.DELETE,
+    AuthzAction.GET,
+    AuthzAction.QUERY,
+    AuthzAction.UPDATE,
+    AuthzAction.UPDATE_COLLECTION,
+    AuthzAction.UPSERT,
+}
 
 
 def rate_limit(func):
@@ -542,13 +555,7 @@ class FastAPI(Server):
         if not self.authz_provider:
             return
 
-        authz_resource = AuthzResource(
-            tenant=tenant,
-            database=database,
-            collection=collection,
-        )
-
-        self.authz_provider.authorize_or_raise(user_identity, action, authz_resource)
+        self._authorize_request(user_identity, action, tenant, database, collection)
         add_attributes_to_current_span(
             {
                 "tenant": tenant,
@@ -557,6 +564,38 @@ class FastAPI(Server):
             }
         )
         return
+
+    def _authorize_request(
+        self,
+        user: UserIdentity,
+        action: AuthzAction,
+        tenant: Optional[str],
+        database: Optional[str],
+        collection: Optional[str],
+    ) -> None:
+        assert self.authz_provider is not None
+        self.authz_provider.authorize_or_raise(
+            user,
+            action,
+            AuthzResource(tenant=tenant, database=database, collection=collection),
+        )
+        if action in _COLLECTION_ID_ACTIONS and collection is not None:
+            self._get_scoped_collection(
+                _uuid(collection),
+                tenant or DEFAULT_TENANT,
+                database or DEFAULT_DATABASE,
+            )
+
+    def _get_scoped_collection(
+        self, collection_id: UUID, tenant: str, database: str
+    ) -> CollectionModel:
+        collection = self._api.get_collection_by_id(
+            collection_id, tenant=tenant, database=database
+        )
+        # Not every backend applies tenant and database filters to ID lookups.
+        if collection.tenant != tenant or collection.database != database:
+            raise NotFoundError(f"Collection {collection_id} does not exist.")
+        return collection
 
     @trace_method("FastAPI.get_user_identity", OpenTelemetryGranularity.OPERATION)
     async def get_user_identity(
@@ -922,7 +961,7 @@ class FastAPI(Server):
         api_collection_model = cast(
             CollectionModel,
             await to_thread.run_sync(
-                self._api.get_collection_by_id,
+                self._get_scoped_collection,
                 _uuid(collection_id),
                 tenant,
                 database_name,
@@ -1726,13 +1765,10 @@ class FastAPI(Server):
         if not self.authz_provider:
             return (tenant, database)
 
-        authz_resource = AuthzResource(
-            tenant=tenant,
-            database=database,
-            collection=collection,
-        )
-
-        self.authz_provider.authorize_or_raise(user_identity, action, authz_resource)
+        if action in _COLLECTION_ID_ACTIONS:
+            tenant = tenant or DEFAULT_TENANT
+            database = database or DEFAULT_DATABASE
+        self._authorize_request(user_identity, action, tenant, database, collection)
         add_attributes_to_current_span(
             {
                 "tenant": tenant,
@@ -2050,7 +2086,7 @@ class FastAPI(Server):
         ) -> None:
             update = validate_model(UpdateCollection, orjson.loads(raw_body))
             # NOTE(rescrv, iron will auth):  v1
-            self.sync_auth_and_get_tenant_and_database_for_request(
+            tenant, database = self.sync_auth_and_get_tenant_and_database_for_request(
                 request.headers,
                 AuthzAction.UPDATE_COLLECTION,
                 None,
@@ -2069,6 +2105,8 @@ class FastAPI(Server):
                 new_name=update.new_name,
                 new_metadata=update.new_metadata,
                 new_configuration=configuration,
+                tenant=tenant or DEFAULT_TENANT,
+                database=database or DEFAULT_DATABASE,
             )
 
         await to_thread.run_sync(
@@ -2123,7 +2161,10 @@ class FastAPI(Server):
             def process_add(request: Request, raw_body: bytes) -> bool:
                 add = validate_model(AddEmbedding, orjson.loads(raw_body))
                 # NOTE(rescrv, iron will auth):  v1
-                self.sync_auth_and_get_tenant_and_database_for_request(
+                (
+                    tenant,
+                    database,
+                ) = self.sync_auth_and_get_tenant_and_database_for_request(
                     request.headers,
                     AuthzAction.ADD,
                     None,
@@ -2142,6 +2183,8 @@ class FastAPI(Server):
                     metadatas=add.metadatas,  # type: ignore
                     documents=add.documents,  # type: ignore
                     uris=add.uris,  # type: ignore
+                    tenant=tenant or DEFAULT_TENANT,
+                    database=database or DEFAULT_DATABASE,
                 )
 
             return cast(
@@ -2166,7 +2209,7 @@ class FastAPI(Server):
             update = validate_model(UpdateEmbedding, orjson.loads(raw_body))
 
             # NOTE(rescrv, iron will auth):  v1
-            self.sync_auth_and_get_tenant_and_database_for_request(
+            tenant, database = self.sync_auth_and_get_tenant_and_database_for_request(
                 request.headers,
                 AuthzAction.UPDATE,
                 None,
@@ -2183,6 +2226,8 @@ class FastAPI(Server):
                 metadatas=update.metadatas,  # type: ignore
                 documents=update.documents,  # type: ignore
                 uris=update.uris,  # type: ignore
+                tenant=tenant or DEFAULT_TENANT,
+                database=database or DEFAULT_DATABASE,
             )
 
         await to_thread.run_sync(
@@ -2203,7 +2248,7 @@ class FastAPI(Server):
             upsert = validate_model(AddEmbedding, orjson.loads(raw_body))
 
             # NOTE(rescrv, iron will auth):  v1
-            self.sync_auth_and_get_tenant_and_database_for_request(
+            tenant, database = self.sync_auth_and_get_tenant_and_database_for_request(
                 request.headers,
                 AuthzAction.UPSERT,
                 None,
@@ -2223,6 +2268,8 @@ class FastAPI(Server):
                 metadatas=upsert.metadatas,  # type: ignore
                 documents=upsert.documents,  # type: ignore
                 uris=upsert.uris,  # type: ignore
+                tenant=tenant or DEFAULT_TENANT,
+                database=database or DEFAULT_DATABASE,
             )
 
         await to_thread.run_sync(
@@ -2242,7 +2289,7 @@ class FastAPI(Server):
         def process_get(request: Request, raw_body: bytes) -> GetResult:
             get = validate_model(GetEmbedding, orjson.loads(raw_body))
             # NOTE(rescrv, iron will auth):  v1
-            self.sync_auth_and_get_tenant_and_database_for_request(
+            tenant, database = self.sync_auth_and_get_tenant_and_database_for_request(
                 request.headers,
                 AuthzAction.GET,
                 None,
@@ -2257,6 +2304,8 @@ class FastAPI(Server):
                 offset=get.offset,
                 where_document=get.where_document,
                 include=get.include,
+                tenant=tenant or DEFAULT_TENANT,
+                database=database or DEFAULT_DATABASE,
             )
 
         get_result = cast(
@@ -2287,7 +2336,7 @@ class FastAPI(Server):
         def process_delete(request: Request, raw_body: bytes) -> DeleteResult:
             delete = validate_model(DeleteEmbedding, orjson.loads(raw_body))
             # NOTE(rescrv, iron will auth):  v1
-            self.sync_auth_and_get_tenant_and_database_for_request(
+            tenant, database = self.sync_auth_and_get_tenant_and_database_for_request(
                 request.headers,
                 AuthzAction.DELETE,
                 None,
@@ -2300,6 +2349,8 @@ class FastAPI(Server):
                 where=delete.where,
                 where_document=delete.where_document,
                 limit=delete.limit,
+                tenant=tenant or DEFAULT_TENANT,
+                database=database or DEFAULT_DATABASE,
             )
 
         return await to_thread.run_sync(
@@ -2316,7 +2367,7 @@ class FastAPI(Server):
         request: Request,
         collection_id: str,
     ) -> int:
-        await self.auth_and_get_tenant_and_database_for_request(
+        tenant, database = await self.auth_and_get_tenant_and_database_for_request(
             request.headers,
             AuthzAction.COUNT,
             None,
@@ -2329,6 +2380,8 @@ class FastAPI(Server):
             await to_thread.run_sync(
                 self._api._count,
                 _uuid(collection_id),
+                tenant or DEFAULT_TENANT,
+                database or DEFAULT_DATABASE,
                 limiter=self._capacity_limiter,
             ),
         )
@@ -2368,7 +2421,7 @@ class FastAPI(Server):
             query = validate_model(QueryEmbedding, orjson.loads(raw_body))
 
             # NOTE(rescrv, iron will auth):  v1
-            self.sync_auth_and_get_tenant_and_database_for_request(
+            tenant, database = self.sync_auth_and_get_tenant_and_database_for_request(
                 request.headers,
                 AuthzAction.QUERY,
                 None,
@@ -2388,6 +2441,8 @@ class FastAPI(Server):
                 where=query.where,
                 where_document=query.where_document,
                 include=query.include,
+                tenant=tenant or DEFAULT_TENANT,
+                database=database or DEFAULT_DATABASE,
             )
 
         nnresult = cast(
