@@ -23,9 +23,13 @@ class LRUCache(Generic[K, V]):
         return value
 
     def set(self, key: K, value: V) -> None:
+        if self.capacity <= 0:
+            if self.callback:
+                self.callback(key, value)
+            return
         if key in self.cache:
             self.cache.pop(key)
-        elif len(self.cache) == self.capacity:
+        elif len(self.cache) >= self.capacity:
             evicted_key, evicted_value = self.cache.popitem(last=False)
             if self.callback:
                 self.callback(evicted_key, evicted_value)
