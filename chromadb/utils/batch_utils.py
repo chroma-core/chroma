@@ -18,17 +18,17 @@ def create_batches(
     _batches: List[
         Tuple[IDs, Optional[Embeddings], Optional[Metadatas], Optional[Documents]]
     ] = []
-    if len(ids) > api.get_max_batch_size():
+    max_batch_size = api.get_max_batch_size()
+    if len(ids) > max_batch_size:
         # create split batches
-        for i in range(0, len(ids), api.get_max_batch_size()):
+        for i in range(0, len(ids), max_batch_size):
+            end = i + max_batch_size
             _batches.append(
                 (
-                    ids[i : i + api.get_max_batch_size()],
-                    embeddings[i : i + api.get_max_batch_size()]
-                    if embeddings is not None
-                    else None,
-                    metadatas[i : i + api.get_max_batch_size()] if metadatas else None,
-                    documents[i : i + api.get_max_batch_size()] if documents else None,
+                    ids[i:end],
+                    embeddings[i:end] if embeddings is not None else None,
+                    metadatas[i:end] if metadatas else None,
+                    documents[i:end] if documents else None,
                 )
             )
     else:
