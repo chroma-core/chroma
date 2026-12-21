@@ -16,6 +16,7 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         api_type: Optional[str] = None,
         api_version: Optional[str] = None,
         deployment_id: Optional[str] = None,
+        azure_deployment: Optional[str] = None,
         default_headers: Optional[Dict[str, str]] = None,
         dimensions: Optional[int] = None,
         api_key_env_var: str = "CHROMA_OPENAI_API_KEY",
@@ -38,6 +39,9 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
                 it will use the api version for the OpenAI API. This can be used to
                 point to a different deployment, such as an Azure deployment.
             deployment_id (str, optional): Deployment ID for Azure OpenAI.
+            azure_deployment (str, optional): Alias for deployment_id, matching
+                the Azure OpenAI client parameter name. If both are provided
+                they must match.
             default_headers (Dict[str, str], optional): A mapping of default headers to be sent with each API request.
             dimensions (int, optional): The number of dimensions for the embeddings.
                 Only supported for `text-embedding-3` or later models from OpenAI.
@@ -73,7 +77,15 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         self.api_base = api_base
         self.api_type = api_type
         self.api_version = api_version
-        self.deployment_id = deployment_id
+        if (
+            deployment_id is not None
+            and azure_deployment is not None
+            and deployment_id != azure_deployment
+        ):
+            raise ValueError(
+                "deployment_id and azure_deployment must match if both are provided"
+            )
+        self.deployment_id = deployment_id or azure_deployment
         self.default_headers = default_headers
         self.dimensions = dimensions
 
@@ -121,8 +133,14 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
             return []
 
         # Prepare embedding parameters
+        # Azure OpenAI routes by deployment name, not model name.
+        model = (
+            self.deployment_id
+            if self.api_type == "azure" and self.deployment_id is not None
+            else self.model_name
+        )
         embedding_params: Dict[str, Any] = {
-            "model": self.model_name,
+            "model": model,
             "input": input,
         }
 
