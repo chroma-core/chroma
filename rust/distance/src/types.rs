@@ -231,8 +231,12 @@ impl From<Space> for DistanceFunction {
 }
 
 impl DistanceFunction {
-    // TOOD: Should we error if mismatched dimensions?
     pub fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(
+            a.len(),
+            b.len(),
+            "distance requires vectors of equal dimension"
+        );
         // TODO: Figure out why the compiler is not auto vectorizing these
         // by default.
         match self {
@@ -462,6 +466,30 @@ mod tests {
         assert_eq!(distance_function, "cosine");
         let distance_function: String = DistanceFunction::InnerProduct.into();
         assert_eq!(distance_function, "ip");
+    }
+
+    #[test]
+    #[should_panic(expected = "equal dimension")]
+    fn test_distance_euclidean_rejects_shorter_second_vector() {
+        let a = vec![0.0_f32; 32];
+        let b = vec![100.0_f32; 1];
+        DistanceFunction::Euclidean.distance(&a, &b);
+    }
+
+    #[test]
+    #[should_panic(expected = "equal dimension")]
+    fn test_distance_cosine_rejects_shorter_second_vector() {
+        let a = vec![1.0_f32; 32];
+        let b = vec![1.0_f32; 1];
+        DistanceFunction::Cosine.distance(&a, &b);
+    }
+
+    #[test]
+    #[should_panic(expected = "equal dimension")]
+    fn test_distance_inner_product_rejects_shorter_second_vector() {
+        let a = vec![1.0_f32; 32];
+        let b = vec![1.0_f32; 1];
+        DistanceFunction::InnerProduct.distance(&a, &b);
     }
 
     #[test]
