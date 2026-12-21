@@ -27,6 +27,18 @@ def test_embedding_order(indices: tuple) -> None:
     np.testing.assert_array_equal(embeddings, expected)
 
 
+@pytest.mark.parametrize("indices", [(0, 0), (0, 2), (0, None), (0,)])
+def test_invalid_embedding_indices(indices: tuple) -> None:
+    pytest.importorskip("openai")
+    with patch("openai.OpenAI") as client:
+        client.return_value.embeddings.create.return_value.data = [
+            SimpleNamespace(index=index, embedding=[1.0]) for index in indices
+        ]
+        ef = OpenAIEmbeddingFunction(api_key="test")
+        with pytest.raises(ValueError, match="indices"):
+            ef(["first", "second"])
+
+
 def test_with_embedding_dimensions() -> None:
     if os.environ.get("OPENAI_API_KEY") is None:
         pytest.skip("OPENAI_API_KEY not set")

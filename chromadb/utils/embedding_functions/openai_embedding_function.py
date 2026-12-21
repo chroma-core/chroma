@@ -134,7 +134,14 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
 
         # Match each vector to its input even if a provider reorders the batch.
         data = response.data
-        if all(isinstance(getattr(item, "index", None), int) for item in data):
+        indices = [getattr(item, "index", None) for item in data]
+        if any(index is not None for index in indices):
+            if (
+                len(indices) != len(input)
+                or not all(isinstance(index, int) for index in indices)
+                or set(indices) != set(range(len(input)))
+            ):
+                raise ValueError("Embedding indices must cover each input exactly once")
             data = sorted(data, key=lambda item: item.index)
         return [np.array(item.embedding, dtype=np.float32) for item in data]
 
