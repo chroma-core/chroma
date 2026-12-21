@@ -31,7 +31,7 @@ class NomicEmbeddingFunction(EmbeddingFunction[Documents]):
 
         Args:
             model (str): The name of the model to use for text embeddings.
-            task_type (str): The type of task to embed with. See reference https://docs.nomic.ai/platform/embeddings-and-retrieval/text-embedding#embedding-task-types
+            task_type (str): The type of task to embed with. See reference https://docs.nomic.ai/atlas/embeddings-and-retrieval/text-embedding#embedding-task-types
             query_config (Optional[NomicQueryConfig]): The configuration for setting task type for queries
             api_key_env_var (str): The environment variable name for the Nomic API key. Defaults to "NOMIC_API_KEY".
 
