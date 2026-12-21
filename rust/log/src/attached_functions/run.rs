@@ -745,7 +745,11 @@ impl FunctionRunner {
         ))
         .await?;
         let shard = SegmentShard::try_from((&segment, 0)).map_err(|e| e.boxed())?;
-        let reader = match Box::pin(RecordSegmentReaderShard::from_segment(&shard, &provider, None)).await {
+        let reader = match Box::pin(RecordSegmentReaderShard::from_segment(
+            &shard, &provider, None,
+        ))
+        .await
+        {
             Ok(reader) => Some(reader),
             Err(_) if window.before.is_empty() => None,
             Err(e) => return Err(e.boxed()),
