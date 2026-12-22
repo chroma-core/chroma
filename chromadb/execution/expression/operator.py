@@ -1492,8 +1492,10 @@ class GroupBy:
     def to_dict(self) -> Dict[str, Any]:
         """Convert the GroupBy to a dictionary for JSON serialization"""
         # Default GroupBy (no keys, no aggregate) serializes to {}
-        if not self.keys or self.aggregate is None:
+        if not self.keys and self.aggregate is None:
             return {}
+        if not self.keys or self.aggregate is None:
+            raise ValueError("GroupBy requires both keys and aggregate")
         result: Dict[str, Any] = {"keys": _keys_to_strings(self.keys)}
         result["aggregate"] = self.aggregate.to_dict()
         return result

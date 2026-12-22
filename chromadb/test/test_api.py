@@ -3226,6 +3226,13 @@ def test_group_by_serialization() -> None:
     with pytest.raises(ValueError, match="Unknown aggregate operator"):
         Aggregate.from_dict({"$unknown": {"keys": ["#score"], "k": 3}})
 
+    # keys and aggregate must be set together
+    with pytest.raises(ValueError, match="requires both keys and aggregate"):
+        GroupBy(keys=Key("category")).to_dict()
+
+    with pytest.raises(ValueError, match="requires both keys and aggregate"):
+        GroupBy(aggregate=MinK(keys=Key.SCORE, k=3)).to_dict()
+
 
 # Expression API Tests - Testing dict support and from_dict methods
 class TestSearchDictSupport:
