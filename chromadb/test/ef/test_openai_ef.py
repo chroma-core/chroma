@@ -27,7 +27,7 @@ def test_embedding_order(indices: tuple) -> None:
     np.testing.assert_array_equal(embeddings, expected)
 
 
-@pytest.mark.parametrize("indices", [(0, 0), (0, 2), (0, None), (0,)])
+@pytest.mark.parametrize("indices", [(0, 0), (0, 2), (0, None), (0,), (True, False)])
 def test_invalid_embedding_indices(indices: tuple) -> None:
     pytest.importorskip("openai")
     with patch("openai.OpenAI") as client:

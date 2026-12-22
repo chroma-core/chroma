@@ -138,7 +138,7 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         if any(index is not None for index in indices):
             if (
                 len(indices) != len(input)
-                or not all(isinstance(index, int) for index in indices)
+                or not all(type(index) is int for index in indices)
                 or set(indices) != set(range(len(input)))
             ):
                 raise ValueError("Embedding indices must cover each input exactly once")
