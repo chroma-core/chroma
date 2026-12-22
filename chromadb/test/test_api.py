@@ -3227,6 +3227,26 @@ def test_group_by_serialization() -> None:
         Aggregate.from_dict({"$unknown": {"keys": ["#score"], "k": 3}})
 
 
+def test_rank_arithmetic_with_numpy_scalars() -> None:
+    """Numpy scalars work like Python numbers in rank expressions."""
+    import json
+    import numpy as np
+    from chromadb.execution.expression.operator import Knn
+
+    knn = Knn(query=[0.1, 0.2])
+    cases = [
+        (knn * np.float32(0.5), knn * 0.5),
+        (knn + np.int64(1), knn + 1),
+        (knn - np.float64(2.0), knn - 2.0),
+        (knn / np.int32(4), knn / 4),
+        (knn.max(np.float32(0.5)), knn.max(0.5)),
+        (knn.min(np.int64(3)), knn.min(3)),
+    ]
+    for result, expected in cases:
+        assert result.to_dict() == expected.to_dict()
+        json.dumps(result.to_dict())
+
+
 # Expression API Tests - Testing dict support and from_dict methods
 class TestSearchDictSupport:
     """Test Search class dict input support."""

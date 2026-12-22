@@ -616,6 +616,15 @@ class Projection:
         return includes  # type: ignore[return-value]
 
 
+def _to_rank(value: Union["Rank", float, int]) -> "Rank":
+    """Wrap a number (including numpy scalars) in Val, return ranks unchanged."""
+    if isinstance(value, (np.integer, np.floating)):
+        return Val(value.item())
+    if isinstance(value, (int, float)):
+        return Val(value)
+    return value
+
+
 # Rank expression types for hybrid search
 @dataclass
 class Rank:
@@ -872,7 +881,7 @@ class Rank:
     # Arithmetic operators
     def __add__(self, other: Union["Rank", float, int]) -> "Sum":
         """Addition: rank1 + rank2 or rank + value"""
-        other_rank = Val(other) if isinstance(other, (int, float)) else other
+        other_rank = _to_rank(other)
         # Flatten if already Sum
         if isinstance(self, Sum):
             if isinstance(other_rank, Sum):
@@ -884,20 +893,20 @@ class Rank:
 
     def __radd__(self, other: Union[float, int]) -> "Sum":
         """Right addition: value + rank"""
-        return Val(other) + self
+        return _to_rank(other) + self
 
     def __sub__(self, other: Union["Rank", float, int]) -> "Sub":
         """Subtraction: rank1 - rank2 or rank - value"""
-        other_rank = Val(other) if isinstance(other, (int, float)) else other
+        other_rank = _to_rank(other)
         return Sub(self, other_rank)
 
     def __rsub__(self, other: Union[float, int]) -> "Sub":
         """Right subtraction: value - rank"""
-        return Sub(Val(other), self)
+        return Sub(_to_rank(other), self)
 
     def __mul__(self, other: Union["Rank", float, int]) -> "Mul":
         """Multiplication: rank1 * rank2 or rank * value"""
-        other_rank = Val(other) if isinstance(other, (int, float)) else other
+        other_rank = _to_rank(other)
         # Flatten if already Mul
         if isinstance(self, Mul):
             if isinstance(other_rank, Mul):
@@ -909,16 +918,16 @@ class Rank:
 
     def __rmul__(self, other: Union[float, int]) -> "Mul":
         """Right multiplication: value * rank"""
-        return Val(other) * self
+        return _to_rank(other) * self
 
     def __truediv__(self, other: Union["Rank", float, int]) -> "Div":
         """Division: rank1 / rank2 or rank / value"""
-        other_rank = Val(other) if isinstance(other, (int, float)) else other
+        other_rank = _to_rank(other)
         return Div(self, other_rank)
 
     def __rtruediv__(self, other: Union[float, int]) -> "Div":
         """Right division: value / rank"""
-        return Div(Val(other), self)
+        return Div(_to_rank(other), self)
 
     def __neg__(self) -> "Mul":
         """Negation: -rank (equivalent to -1 * rank)"""
@@ -943,7 +952,7 @@ class Rank:
 
     def max(self, other: Union["Rank", float, int]) -> "Max":
         """Maximum of this rank and another: rank.max(rank2)"""
-        other_rank = Val(other) if isinstance(other, (int, float)) else other
+        other_rank = _to_rank(other)
 
         # Flatten if already Max
         if isinstance(self, Max):
@@ -956,7 +965,7 @@ class Rank:
 
     def min(self, other: Union["Rank", float, int]) -> "Min":
         """Minimum of this rank and another: rank.min(rank2)"""
-        other_rank = Val(other) if isinstance(other, (int, float)) else other
+        other_rank = _to_rank(other)
 
         # Flatten if already Min
         if isinstance(self, Min):
