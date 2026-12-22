@@ -68,11 +68,14 @@ voyageai_ef(input=multilingual_texts)
 ```
 
 ```typescript TypeScript
-import { VoyageAIEmbeddingFunction } from "chromadb";
+import { VoyageAIEmbeddingFunction } from "@chroma-core/voyageai";
 
-const embedder = new VoyageAIEmbeddingFunction("apiKey", "voyage-3-large");
+const embedder = new VoyageAIEmbeddingFunction({
+    apiKey: "apiKey",
+    modelName: "voyage-3-large",
+});
 
-multilingual_texts = [
+const multilingual_texts = [
     "Hello from VoyageAI!",
     "مرحباً من VoyageAI!!",
     "Hallo von VoyageAI!",

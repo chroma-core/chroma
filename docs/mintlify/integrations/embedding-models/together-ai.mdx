@@ -22,10 +22,10 @@ ef(input=["This is my first text to embed", "This is my second document"])
 
 import { TogetherAIEmbeddingFunction } from '@chroma-core/together-ai';
 
-process.env.TOGETHER_AI_API_KEY = "<INSERT API KEY HERE>"
+process.env.TOGETHER_API_KEY = "<INSERT API KEY HERE>"
 
 const embedder = new TogetherAIEmbeddingFunction({
-    model_name: "togethercomputer/m2-bert-80M-32k-retrieval",
+    modelName: "togethercomputer/m2-bert-80M-32k-retrieval",
 });
 
 // use directly
