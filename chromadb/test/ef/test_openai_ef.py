@@ -1,10 +1,42 @@
 import os
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from chromadb.utils.embedding_functions.openai_embedding_function import (
     OpenAIEmbeddingFunction,
 )
+
+
+@pytest.mark.parametrize("indices", [(1, 0), (None, None)])
+def test_embedding_order(indices: tuple) -> None:
+    pytest.importorskip("openai")
+    with patch("openai.OpenAI") as client:
+        client.return_value.embeddings.create.return_value.data = [
+            SimpleNamespace(index=indices[0], embedding=[0.0, 1.0]),
+            SimpleNamespace(index=indices[1], embedding=[1.0, 0.0]),
+        ]
+        ef = OpenAIEmbeddingFunction(api_key="test")
+        embeddings = ef(["first", "second"])
+
+    expected = [[1.0, 0.0], [0.0, 1.0]]
+    if indices[0] is None:
+        expected.reverse()
+    np.testing.assert_array_equal(embeddings, expected)
+
+
+@pytest.mark.parametrize("indices", [(0, 0), (0, 2), (0, None), (0,), (True, False)])
+def test_invalid_embedding_indices(indices: tuple) -> None:
+    pytest.importorskip("openai")
+    with patch("openai.OpenAI") as client:
+        client.return_value.embeddings.create.return_value.data = [
+            SimpleNamespace(index=index, embedding=[1.0]) for index in indices
+        ]
+        ef = OpenAIEmbeddingFunction(api_key="test")
+        with pytest.raises(ValueError, match="indices"):
+            ef(["first", "second"])
 
 
 def test_with_embedding_dimensions() -> None:

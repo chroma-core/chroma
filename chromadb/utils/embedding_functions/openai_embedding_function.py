@@ -132,8 +132,18 @@ class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
         # Get embeddings
         response = self.client.embeddings.create(**embedding_params)
 
-        # Extract embeddings from response
-        return [np.array(data.embedding, dtype=np.float32) for data in response.data]
+        # Match each vector to its input even if a provider reorders the batch.
+        data = response.data
+        indices = [getattr(item, "index", None) for item in data]
+        if any(index is not None for index in indices):
+            if (
+                len(indices) != len(input)
+                or not all(type(index) is int for index in indices)
+                or set(indices) != set(range(len(input)))
+            ):
+                raise ValueError("Embedding indices must cover each input exactly once")
+            data = sorted(data, key=lambda item: item.index)
+        return [np.array(item.embedding, dtype=np.float32) for item in data]
 
     @staticmethod
     def name() -> str:
