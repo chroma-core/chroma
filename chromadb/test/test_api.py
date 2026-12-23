@@ -3227,11 +3227,19 @@ def test_group_by_serialization() -> None:
         Aggregate.from_dict({"$unknown": {"keys": ["#score"], "k": 3}})
 
     # keys and aggregate must be set together
-    with pytest.raises(ValueError, match="requires both keys and aggregate"):
-        GroupBy(keys=Key("category")).to_dict()
+    with pytest.raises(ValueError, match="must both be specified or both be omitted"):
+        GroupBy(keys=Key("category"))
 
-    with pytest.raises(ValueError, match="requires both keys and aggregate"):
-        GroupBy(aggregate=MinK(keys=Key.SCORE, k=3)).to_dict()
+    with pytest.raises(ValueError, match="must both be specified or both be omitted"):
+        GroupBy(aggregate=MinK(keys=Key.SCORE, k=3))
+
+    with pytest.raises(ValueError, match="must both be specified or both be omitted"):
+        GroupBy(keys=[], aggregate=MinK(keys=Key.SCORE, k=3))
+
+    group_by = GroupBy(keys=Key("category"), aggregate=MinK(keys=Key.SCORE, k=3))
+    group_by.aggregate = None
+    with pytest.raises(ValueError, match="must both be specified or both be omitted"):
+        group_by.to_dict()
 
 
 # Expression API Tests - Testing dict support and from_dict methods

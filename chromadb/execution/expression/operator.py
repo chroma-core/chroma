@@ -1489,13 +1489,21 @@ class GroupBy:
     keys: OneOrMany[Union[Key, str]] = field(default_factory=list)
     aggregate: Optional[Aggregate] = None
 
+    def __post_init__(self) -> None:
+        self._validate()
+
+    def _validate(self) -> None:
+        if bool(self.keys) != (self.aggregate is not None):
+            raise ValueError(
+                "GroupBy keys and aggregate must both be specified or both be omitted"
+            )
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert the GroupBy to a dictionary for JSON serialization"""
+        self._validate()
         # Default GroupBy (no keys, no aggregate) serializes to {}
-        if not self.keys and self.aggregate is None:
+        if not self.keys:
             return {}
-        if not self.keys or self.aggregate is None:
-            raise ValueError("GroupBy requires both keys and aggregate")
         result: Dict[str, Any] = {"keys": _keys_to_strings(self.keys)}
         result["aggregate"] = self.aggregate.to_dict()
         return result
