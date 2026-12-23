@@ -609,42 +609,84 @@ fn create_union_subquery_for_int_float_ops(
         .and_where(key_cond)
         .to_owned();
 
-    // if val is int or float, create two variables, i and f and based on which one convert it to the other type
-    let (i, f) = match val {
-        MetadataValue::Int(i) => (i, i as f64),
-        MetadataValue::Float(f) => (f as i64, f),
-        // if val is not int or float, return the subquery as is, no union necessary
-        _ => return subq1,
-    };
-
     let int_col = Expr::col((EmbeddingMetadata::Table, EmbeddingMetadata::IntValue));
     let float_col = Expr::col((EmbeddingMetadata::Table, EmbeddingMetadata::FloatValue));
 
-    match op {
-        PrimitiveOperator::Equal => {
-            subq1.and_where(int_col.eq(i));
-            subq2.and_where(float_col.eq(f));
+    match val {
+        MetadataValue::Int(i) => {
+            let f = i as f64;
+            match op {
+                PrimitiveOperator::Equal => {
+                    subq1.and_where(int_col.eq(i));
+                    subq2.and_where(float_col.eq(f));
+                }
+                PrimitiveOperator::NotEqual => {
+                    subq1.and_where(int_col.eq(i));
+                    subq2.and_where(float_col.eq(f));
+                }
+                PrimitiveOperator::GreaterThan => {
+                    subq1.and_where(int_col.gt(i));
+                    subq2.and_where(float_col.gt(f));
+                }
+                PrimitiveOperator::GreaterThanOrEqual => {
+                    subq1.and_where(int_col.gte(i));
+                    subq2.and_where(float_col.gte(f));
+                }
+                PrimitiveOperator::LessThan => {
+                    subq1.and_where(int_col.lt(i));
+                    subq2.and_where(float_col.lt(f));
+                }
+                PrimitiveOperator::LessThanOrEqual => {
+                    subq1.and_where(int_col.lte(i));
+                    subq2.and_where(float_col.lte(f));
+                }
+            }
         }
-        PrimitiveOperator::NotEqual => {
-            subq1.and_where(int_col.eq(i));
-            subq2.and_where(float_col.eq(f));
+        MetadataValue::Float(f) => {
+            let has_fraction = f.fract() != 0.0;
+            let floored = f.floor() as i64;
+            let ceiled = f.ceil() as i64;
+            match op {
+                PrimitiveOperator::Equal => {
+                    if has_fraction {
+                        // A non-integer float can never equal an integer value.
+                        subq1.and_where(Expr::cust("1 = 0"));
+                    } else {
+                        subq1.and_where(int_col.eq(f as i64));
+                    }
+                    subq2.and_where(float_col.eq(f));
+                }
+                PrimitiveOperator::NotEqual => {
+                    if has_fraction {
+                        subq1.and_where(Expr::cust("1 = 0"));
+                    } else {
+                        subq1.and_where(int_col.eq(f as i64));
+                    }
+                    subq2.and_where(float_col.eq(f));
+                }
+                PrimitiveOperator::GreaterThan => {
+                    // int > 1.4 means int >= 2 (ceiling)
+                    subq1.and_where(int_col.gte(ceiled));
+                    subq2.and_where(float_col.gt(f));
+                }
+                PrimitiveOperator::GreaterThanOrEqual => {
+                    // int >= 1.4 means int >= 2 (ceiling)
+                    subq1.and_where(int_col.gte(ceiled));
+                    subq2.and_where(float_col.gte(f));
+                }
+                PrimitiveOperator::LessThan => {
+                    // int < 1.4 means int <= 1 (floor)
+                    subq1.and_where(int_col.lte(floored));
+                    subq2.and_where(float_col.lt(f));
+                }
+                PrimitiveOperator::LessThanOrEqual => {
+                    // int <= 1.4 means int <= 1 (floor)
+                    subq1.and_where(int_col.lte(floored));
+                    subq2.and_where(float_col.lte(f));
+                }
+            }
         }
-        PrimitiveOperator::GreaterThan => {
-            subq1.and_where(int_col.gt(i));
-            subq2.and_where(float_col.gt(f));
-        }
-        PrimitiveOperator::GreaterThanOrEqual => {
-            subq1.and_where(int_col.gte(i));
-            subq2.and_where(float_col.gte(f));
-        }
-        PrimitiveOperator::LessThan => {
-            subq1.and_where(int_col.lt(i));
-            subq2.and_where(float_col.lt(f));
-        }
-        PrimitiveOperator::LessThanOrEqual => {
-            subq1.and_where(int_col.lte(i));
-            subq2.and_where(float_col.lte(f));
-        }
+        _ => return subq1,
     }
 
     subq1.union(sea_query::UnionType::Distinct, subq2);
@@ -3186,5 +3228,97 @@ mod tests {
         let plan = make_get_plan(&cas, Some(contains_arr));
         let result = reader.get(plan).await.expect("get");
         assert_eq!(result.result.records.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_float_filter_does_not_match_truncated_integer() {
+        // Regression test: $eq 1.4 must not match int_value 1 (truncation bug).
+        let mut meta_int1 = HashMap::new();
+        meta_int1.insert("n".to_string(), UpdateMetadataValue::Int(1));
+
+        let mut meta_int2 = HashMap::new();
+        meta_int2.insert("n".to_string(), UpdateMetadataValue::Int(2));
+
+        let mut meta_float = HashMap::new();
+        meta_float.insert("n".to_string(), UpdateMetadataValue::Float(1.4));
+
+        let logs = vec![
+            LogRecord {
+                log_offset: 0,
+                record: OperationRecord {
+                    id: "i1".to_string(),
+                    metadata: Some(meta_int1),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            },
+            LogRecord {
+                log_offset: 1,
+                record: OperationRecord {
+                    id: "i2".to_string(),
+                    metadata: Some(meta_int2),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            },
+            LogRecord {
+                log_offset: 2,
+                record: OperationRecord {
+                    id: "f14".to_string(),
+                    metadata: Some(meta_float),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            },
+        ];
+
+        let (reader, cas) = setup_with_logs(logs).await;
+
+        // $eq 1.4 must only match f14, not i1
+        let eq_1_4 = Where::Metadata(MetadataExpression {
+            key: "n".to_string(),
+            comparison: MetadataComparison::Primitive(
+                PrimitiveOperator::Equal,
+                MetadataValue::Float(1.4),
+            ),
+        });
+        let plan = make_get_plan(&cas, Some(eq_1_4));
+        let result = reader.get(plan).await.expect("get");
+        let ids: Vec<&str> = result.result.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["f14"], "$eq 1.4 must not match int 1");
+
+        // $gte 1.4 must match f14 and i2, not i1
+        let gte_1_4 = Where::Metadata(MetadataExpression {
+            key: "n".to_string(),
+            comparison: MetadataComparison::Primitive(
+                PrimitiveOperator::GreaterThanOrEqual,
+                MetadataValue::Float(1.4),
+            ),
+        });
+        let plan = make_get_plan(&cas, Some(gte_1_4));
+        let result = reader.get(plan).await.expect("get");
+        let mut ids: Vec<&str> = result.result.records.iter().map(|r| r.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["f14", "i2"], "$gte 1.4 must not match int 1");
+
+        // $lte 1.4 must match f14 and i1, not i2
+        let lte_1_4 = Where::Metadata(MetadataExpression {
+            key: "n".to_string(),
+            comparison: MetadataComparison::Primitive(
+                PrimitiveOperator::LessThanOrEqual,
+                MetadataValue::Float(1.4),
+            ),
+        });
+        let plan = make_get_plan(&cas, Some(lte_1_4));
+        let result = reader.get(plan).await.expect("get");
+        let mut ids: Vec<&str> = result.result.records.iter().map(|r| r.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["f14", "i1"], "$lte 1.4 must not match int 2");
     }
 }
