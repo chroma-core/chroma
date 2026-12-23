@@ -3230,10 +3230,13 @@ def test_group_by_serialization() -> None:
 def test_rank_arithmetic_with_numpy_scalars() -> None:
     """Numpy scalars work like Python numbers in rank expressions."""
     import json
-    import numpy as np
-    from chromadb.execution.expression.operator import Knn
+    from chromadb.execution.expression.operator import Knn, Val
+
+    assert type(Val(np.float32(0.5)).to_dict()["$val"]) is float
+    assert type(Val(np.int64(3)).to_dict()["$val"]) is int
 
     knn = Knn(query=[0.1, 0.2])
+    assert type((knn * np.float32(0.5)).to_dict()["$mul"][1]["$val"]) is float
     cases = [
         (knn * np.float32(0.5), knn * 0.5),
         (knn + np.int64(1), knn + 1),

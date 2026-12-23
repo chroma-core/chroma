@@ -618,9 +618,7 @@ class Projection:
 
 def _to_rank(value: Union["Rank", float, int]) -> "Rank":
     """Wrap a number (including numpy scalars) in Val, return ranks unchanged."""
-    if isinstance(value, (np.integer, np.floating)):
-        return Val(value.item())
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float, np.integer, np.floating)):
         return Val(value)
     return value
 
@@ -1145,6 +1143,10 @@ class Val(Rank):
     """Constant rank value"""
 
     value: float
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, (np.integer, np.floating)):
+            self.value = self.value.item()
 
     def to_dict(self) -> Dict[str, Any]:
         return {"$val": self.value}
