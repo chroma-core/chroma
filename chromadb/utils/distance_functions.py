@@ -9,6 +9,8 @@ Vector = NDArray[Union[np.int32, np.float32, np.int16, np.float16]]
 
 
 def l2(x: Vector, y: Vector) -> float:
+    if x.dtype.kind == y.dtype.kind == "i":
+        return (np.linalg.norm(x.astype(np.float64) - y) ** 2).item()
     return (np.linalg.norm(x - y) ** 2).item()
 
 
@@ -29,4 +31,6 @@ def cosine(x: Vector, y: Vector) -> float:
 
 
 def ip(x: Vector, y: Vector) -> float:
+    if x.dtype.kind == y.dtype.kind == "i":
+        return float(1.0 - np.dot(x.astype(np.float64), y))
     return cast(float, (1.0 - np.dot(x, y)).item())
