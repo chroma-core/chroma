@@ -20,11 +20,16 @@ def cosine(x: Vector, y: Vector) -> float:
     NORM_EPS = 1e-30
     if x.dtype == np.float16 or y.dtype == np.float16:
         NORM_EPS = 1e-7
+    # Promote signed integer inputs before the dot product to avoid overflow.
+    if np.issubdtype(x.dtype, np.signedinteger) and np.issubdtype(
+        y.dtype, np.signedinteger
+    ):
+        dot = np.dot(x.astype(np.float64), y)
+    else:
+        dot = np.dot(x, y)
     return cast(
         float,
-        (
-            1.0 - np.dot(x, y) / ((np.linalg.norm(x) * np.linalg.norm(y)) + NORM_EPS)
-        ).item(),
+        (1.0 - dot / ((np.linalg.norm(x) * np.linalg.norm(y)) + NORM_EPS)).item(),
     )
 
 
