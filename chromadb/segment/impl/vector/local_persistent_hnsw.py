@@ -94,6 +94,15 @@ class PersistentData:
 
 class PersistentLocalHnswSegment(LocalHnswSegment):
     METADATA_FILE: str = "index_metadata.pickle"
+    # Native HNSW files written alongside METADATA_FILE (mirrors the Rust
+    # segment's HNSW_INDEX_FILES). Their presence without the metadata file
+    # means a previously persisted index lost its ID map.
+    HNSW_INDEX_FILES = (
+        "header.bin",
+        "data_level0.bin",
+        "length.bin",
+        "link_lists.bin",
+    )
     # How many records to add to index at once, we do this because crossing the python/c++ boundary is expensive (for add())
     # When records are not added to the c++ index, they are buffered in memory and served
     # via brute force search.
@@ -128,6 +137,7 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
         self._brute_force_index = None
         if not os.path.exists(self._get_storage_folder()):
             os.makedirs(self._get_storage_folder(), exist_ok=True)
+        self._validate_index_metadata_present()
         # Load persist data if it exists already, otherwise create it
         if self._index_exists():
             self._persist_data = PersistentData.load_from_file(
@@ -195,6 +205,33 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
     def _index_exists(self) -> bool:
         """Check if the index exists via the metadata file"""
         return os.path.exists(self._get_metadata_file())
+
+    def _validate_index_metadata_present(self) -> None:
+        """Fail loudly if a persisted index lost its metadata file.
+
+        Without the ID map in index_metadata.pickle, starting from empty
+        persist data would silently serve only log records replayed after
+        the SQLite watermark, hiding every previously indexed vector from
+        query results while count() still reports them. The Rust segment
+        already rejects this state; mirror that here. A brand-new segment
+        has no native index files either, so it is unaffected.
+        """
+        if self._index_exists():
+            return
+        present = [
+            name
+            for name in self.HNSW_INDEX_FILES
+            if os.path.exists(os.path.join(self._get_storage_folder(), name))
+        ]
+        if present:
+            raise RuntimeError(
+                "Persisted HNSW index in "
+                f"{self._get_storage_folder()} is missing "
+                f"{self.METADATA_FILE} but still contains {present}. "
+                "Refusing to start from an empty ID map, which would "
+                "silently omit previously indexed vectors from query "
+                "results. Restore the metadata file or rebuild the index."
+            )
 
     def _get_metadata_file(self) -> str:
         """Get the metadata file path"""
