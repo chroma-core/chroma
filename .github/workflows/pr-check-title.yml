@@ -23,14 +23,14 @@ jobs:
         uses: Slashgear/action-check-pr-title@v4.3.0
         with:
           regexp: '\[(ENH|BUG|DOC|TST|BLD|PERF|TYP|CLN|CHORE|RELEASE|HOTFIX)\].*'
-          helpMessage: "Please tag your PR title. See https://docs.trychroma.com/contributing#contributing-code-and-ideas."
+          helpMessage: "Please tag your PR title. See https://docs.trychroma.com/docs/overview/oss#pull-requests."
       - name: Comment explaining failure
         if: failure()
         uses: marocchino/sticky-pull-request-comment@v2
         with:
           header: pr-title-info
           message: |
-            Please tag your PR title with one of: `[ENH | BUG | DOC | TST | BLD | PERF | TYP | CLN | CHORE]`. See https://docs.trychroma.com/contributing#contributing-code-and-ideas
+            Please tag your PR title with one of: `[ENH | BUG | DOC | TST | BLD | PERF | TYP | CLN | CHORE]`. See https://docs.trychroma.com/docs/overview/oss#pull-requests
       - name: Delete comment on success
         if: success()
         uses: marocchino/sticky-pull-request-comment@v2

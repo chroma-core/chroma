@@ -154,7 +154,7 @@ if not is_client:
                 "\033[91mYour system has an unsupported version of sqlite3. Chroma \
                     requires sqlite3 >= 3.35.0.\033[0m\n"
                 "\033[94mPlease visit \
-                    https://docs.trychroma.com/troubleshooting#sqlite to learn how \
+                    https://docs.trychroma.com/docs/overview/troubleshooting#sqlite to learn how \
                     to upgrade.\033[0m"
             )
 
