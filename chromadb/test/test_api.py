@@ -26,6 +26,7 @@ from chromadb.errors import (
     ChromaError,
     NotFoundError,
     InvalidArgumentError,
+    DuplicateIDError,
 )
 from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 
@@ -1337,6 +1338,44 @@ def test_invalid_id(client):
     with pytest.raises(ValueError) as e:
         collection.delete(ids=["valid", 0])
     assert "ID" in str(e.value)
+
+
+def test_query_ids_validation(client):
+    client.reset()
+    collection = client.create_collection("test_query_ids_validation")
+    collection.add(ids=["a", "b"], embeddings=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+
+    # query() should apply the same ID rules as get() and delete().
+    with pytest.raises(DuplicateIDError) as e:
+        collection.query(
+            query_embeddings=[1.0, 0.0, 0.0],
+            ids=["a", "a"],
+            n_results=2,
+        )
+    assert "unique" in str(e.value)
+
+    with pytest.raises(ValueError) as e:
+        collection.query(
+            query_embeddings=[1.0, 0.0, 0.0],
+            ids=[1],
+            n_results=1,
+        )
+    assert "ID" in str(e.value)
+
+    # An empty ID filter still means "search nothing".
+    results = collection.query(
+        query_embeddings=[1.0, 0.0, 0.0],
+        ids=[],
+        n_results=1,
+    )
+    assert results["ids"] == [[]]
+
+    results = collection.query(
+        query_embeddings=[1.0, 0.0, 0.0],
+        ids=["a"],
+        n_results=1,
+    )
+    assert results["ids"] == [["a"]]
 
 
 def test_index_params(client):
