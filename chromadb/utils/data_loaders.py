@@ -17,7 +17,10 @@ class ImageLoader(DataLoader[List[Optional[Image]]]):
             )
 
     def _load_image(self, uri: Optional[URI]) -> Optional[Image]:
-        return np.array(self._PILImage.open(uri)) if uri is not None else None
+        if uri is None:
+            return None
+        with self._PILImage.open(uri) as image:
+            return np.array(image)
 
     def __call__(self, uris: Sequence[Optional[URI]]) -> List[Optional[Image]]:
         with ThreadPoolExecutor(max_workers=self._max_workers) as executor:
