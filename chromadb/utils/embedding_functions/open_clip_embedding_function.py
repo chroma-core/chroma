@@ -1,11 +1,8 @@
 from chromadb.api.types import EmbeddingFunction, Space
 from chromadb.utils.embedding_functions.schemas import validate_config_schema
 from chromadb.api.types import (
-    Document,
     Documents,
-    Embedding,
     Embeddings,
-    Image,
     Images,
     is_document,
     is_image,
@@ -14,6 +11,10 @@ from chromadb.api.types import (
 from typing import List, Dict, Any, Union, Optional, cast
 import numpy as np
 import importlib
+from itertools import groupby
+
+# Number of items encoded in a single forward pass.
+BATCH_SIZE = 32
 
 
 class OpenCLIPEmbeddingFunction(EmbeddingFunction[Embeddable]):
@@ -68,43 +69,45 @@ class OpenCLIPEmbeddingFunction(EmbeddingFunction[Embeddable]):
         )
         self._model = model
         self._model.to(device)
+        # In training mode, BatchNorm makes an embedding depend on its batch.
+        self._model.eval()
         self._preprocess = preprocess
         self._tokenizer = open_clip.get_tokenizer(model_name=model_name)
 
-    def _encode_image(self, image: Image) -> Embedding:
+    def _encode_images(self, images: Images) -> Embeddings:
         """
-        Encode an image using the Open CLIP model.
+        Encode a batch of images using the Open CLIP model.
 
         Args:
-            image: The image to encode.
+            images: The images to encode.
 
         Returns:
-            The embedding for the image.
+            The embeddings for the images.
         """
-        pil_image = self._PILImage.fromarray(image)
+        pixels = self._torch.stack(
+            [self._preprocess(self._PILImage.fromarray(image)) for image in images]
+        )
         with self._torch.no_grad():
-            image_features = self._model.encode_image(
-                self._preprocess(pil_image).unsqueeze(0).to(self.device)
-            )
-            image_features /= image_features.norm(dim=-1, keepdim=True)
-            return cast(Embedding, image_features.squeeze().cpu().numpy())
+            return self._normalize(self._model.encode_image(pixels.to(self.device)))
 
-    def _encode_text(self, text: Document) -> Embedding:
+    def _encode_texts(self, texts: Documents) -> Embeddings:
         """
-        Encode a text using the Open CLIP model.
+        Encode a batch of texts using the Open CLIP model.
 
         Args:
-            text: The text to encode.
+            texts: The texts to encode.
 
         Returns:
-            The embedding for the text.
+            The embeddings for the texts.
         """
+        tokens = self._tokenizer(texts)
         with self._torch.no_grad():
-            text_features = self._model.encode_text(
-                self._tokenizer(text).to(self.device)
-            )
-            text_features /= text_features.norm(dim=-1, keepdim=True)
-            return cast(Embedding, text_features.squeeze().cpu().numpy())
+            return self._normalize(self._model.encode_text(tokens.to(self.device)))
+
+    @staticmethod
+    def _normalize(features: Any) -> Embeddings:
+        features /= features.norm(dim=-1, keepdim=True)
+        return [np.array(row, dtype=np.float32) for row in features.cpu().numpy()]
 
     def __call__(self, input: Embeddable) -> Embeddings:
         """
@@ -117,15 +120,15 @@ class OpenCLIPEmbeddingFunction(EmbeddingFunction[Embeddable]):
             Embeddings for the documents or images.
         """
         embeddings: Embeddings = []
-        for item in input:
-            if is_image(item):
-                embeddings.append(
-                    np.array(self._encode_image(cast(Image, item)), dtype=np.float32)
-                )
-            elif is_document(item):
-                embeddings.append(
-                    np.array(self._encode_text(cast(Document, item)), dtype=np.float32)
-                )
+        items = [item for item in input if is_image(item) or is_document(item)]
+        for are_images, group in groupby(items, key=is_image):
+            run = list(group)
+            for start in range(0, len(run), BATCH_SIZE):
+                batch = run[start : start + BATCH_SIZE]
+                if are_images:
+                    embeddings.extend(self._encode_images(cast(Images, batch)))
+                else:
+                    embeddings.extend(self._encode_texts(cast(Documents, batch)))
 
         return embeddings
 
