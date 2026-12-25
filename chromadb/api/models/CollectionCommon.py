@@ -326,6 +326,10 @@ class CollectionCommon(Generic[ClientT]):
 
         # Validate
         validate_base_record_set(record_set=query_records)
+        # Empty ids is a valid query filter meaning "search nothing".
+        # Non-empty ids must satisfy the same rules as get() and delete().
+        if filter_ids:
+            validate_ids(ids=filter_ids)
         validate_filter_set(filter_set=filters)
         validate_include(include=include)
         validate_n_results(n_results=n_results)
