@@ -16,7 +16,7 @@ services:
       #   RELEASE_MODE: "1"
     volumes:
       # The default config specifies a persist_directory of /data.
-      # Read more about deployments: https://docs.trychroma.com/deployment
+      # Read more about deployments: https://docs.trychroma.com/guides/deploy/docker
       - chroma-data:/data
     environment:
       - CHROMA_OPEN_TELEMETRY__ENDPOINT=${CHROMA_OPEN_TELEMETRY__ENDPOINT}
