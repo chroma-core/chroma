@@ -73,13 +73,13 @@ Settings that you previously provided to the container using environment variabl
 The default data location in the container has changed from `/chroma/chroma` to `/data`. For example, if you previously started the container with:
 
 ```bash
-docker run -p 8000:8000 -v ./chroma:/chroma/chroma chroma-core/chroma
+docker run -p 8000:8000 -v ./chroma:/chroma/chroma chromadb/chroma
 ```
 
 you should now start it with:
 
 ```bash
-docker run -p 8000:8000 -v ./chroma:/data chroma-core/chroma
+docker run -p 8000:8000 -v ./chroma:/data chromadb/chroma
 ```
 
 ### v0.6.0 - December 30, 2024
