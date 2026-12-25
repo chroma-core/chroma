@@ -791,7 +791,7 @@ class CollectionCommon(Generic[ClientT]):
         if self._embedding_function is None:
             raise ValueError(
                 "You must provide an embedding function to compute embeddings."
-                "https://docs.trychroma.com/guides/embeddings"
+                "https://docs.trychroma.com/docs/embeddings/embedding-functions"
             )
         if is_query:
             return self._embedding_function.embed_query(input=input)
