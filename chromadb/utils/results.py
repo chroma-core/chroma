@@ -11,7 +11,7 @@ def _transform_embeddings(
     Transform embeddings from numpy arrays to lists of floats.
     This is a shared helper function to avoid duplicating the transformation logic.
     """
-    if not embeddings:
+    if embeddings is None or len(embeddings) == 0:
         return embeddings
     return (
         [emb.tolist() for emb in embeddings]

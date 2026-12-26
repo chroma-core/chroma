@@ -203,3 +203,28 @@ def test_get_result_to_df_with_missing_fields() -> None:
     assert df["document"].tolist() == ["doc1", "doc2"]
     assert "metadata" not in df.columns
     assert "embedding" not in df.columns
+
+
+def test_get_result_ndarray_embeddings() -> None:
+    for rows in ([], [[0.0]], [[1.0, 2.0], [3.0, 4.0]]):
+        result = cast(
+            GetResult,
+            {
+                "ids": [str(i) for i in range(len(rows))],
+                "embeddings": np.asarray(rows),
+                "included": ["embeddings"],
+            },
+        )
+        assert get_result_to_df(result)["embedding"].tolist() == rows
+
+
+def test_query_result_empty_embeddings() -> None:
+    result = cast(
+        QueryResult,
+        {
+            "ids": [[]],
+            "embeddings": [[]],
+            "included": ["embeddings"],
+        },
+    )
+    assert query_result_to_dfs(result)[0]["embedding"].empty
