@@ -695,7 +695,13 @@ def _value_criterion(
         int_col, float_col = metadata_t.int_value, metadata_t.float_value
 
         scalar = value if not isinstance(value, list) else value[0]
-        is_float_with_fraction = isinstance(scalar, float) and scalar % 1 != 0
+        import math
+
+        is_float_with_fraction = (
+            isinstance(scalar, float)
+            and math.isfinite(scalar)
+            and scalar % 1 != 0
+        )
 
         if op in ("$eq", "$ne"):
             if is_float_with_fraction:
@@ -704,37 +710,30 @@ def _value_criterion(
                 expr = (int_col == p_val) | (float_col == p_val)
         elif op == "$gt":
             if is_float_with_fraction:
-                import math
                 int_bound = ParameterValue(math.ceil(scalar))
                 expr = (int_col >= int_bound) | (float_col > p_val)
             else:
                 expr = (int_col > p_val) | (float_col > p_val)
         elif op == "$gte":
             if is_float_with_fraction:
-                import math
                 int_bound = ParameterValue(math.ceil(scalar))
                 expr = (int_col >= int_bound) | (float_col >= p_val)
             else:
                 expr = (int_col >= p_val) | (float_col >= p_val)
         elif op == "$lt":
             if is_float_with_fraction:
-                import math
                 int_bound = ParameterValue(math.floor(scalar))
                 expr = (int_col <= int_bound) | (float_col < p_val)
             else:
                 expr = (int_col < p_val) | (float_col < p_val)
         elif op == "$lte":
             if is_float_with_fraction:
-                import math
                 int_bound = ParameterValue(math.floor(scalar))
                 expr = (int_col <= int_bound) | (float_col <= p_val)
             else:
                 expr = (int_col <= p_val) | (float_col <= p_val)
         else:
-            if is_float_with_fraction:
-                expr = float_col.isin(p_val)
-            else:
-                expr = int_col.isin(p_val) | float_col.isin(p_val)
+            expr = int_col.isin(p_val) | float_col.isin(p_val)
     else:
         if isinstance(value, bool) or (
             isinstance(value, list) and isinstance(value[0], bool)

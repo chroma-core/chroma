@@ -644,45 +644,60 @@ fn create_union_subquery_for_int_float_ops(
         }
         MetadataValue::Float(f) => {
             let has_fraction = f.fract() != 0.0;
-            let floored = f.floor() as i64;
-            let ceiled = f.ceil() as i64;
+            let in_i64_range =
+                f.is_finite() && f >= (i64::MIN as f64) && f < (i64::MAX as f64);
+            let floored = if in_i64_range { f.floor() as i64 } else { 0 };
+            let ceiled = if in_i64_range { f.ceil() as i64 } else { 0 };
+            let all_ints = Expr::cust("1 = 1");
+            let no_ints = Expr::cust("1 = 0");
             match op {
                 PrimitiveOperator::Equal => {
-                    if has_fraction {
-                        // A non-integer float can never equal an integer value.
-                        subq1.and_where(Expr::cust("1 = 0"));
+                    if !in_i64_range || has_fraction {
+                        subq1.and_where(no_ints.clone());
                     } else {
                         subq1.and_where(int_col.eq(f as i64));
                     }
                     subq2.and_where(float_col.eq(f));
                 }
                 PrimitiveOperator::NotEqual => {
-                    if has_fraction {
-                        subq1.and_where(Expr::cust("1 = 0"));
+                    if !in_i64_range || has_fraction {
+                        subq1.and_where(no_ints.clone());
                     } else {
                         subq1.and_where(int_col.eq(f as i64));
                     }
                     subq2.and_where(float_col.eq(f));
                 }
-                PrimitiveOperator::GreaterThan => {
-                    // int > 1.4 means int >= 2 (ceiling)
-                    subq1.and_where(int_col.gte(ceiled));
-                    subq2.and_where(float_col.gt(f));
+                PrimitiveOperator::GreaterThan | PrimitiveOperator::GreaterThanOrEqual => {
+                    if !in_i64_range {
+                        if f < 0.0 {
+                            subq1.and_where(all_ints.clone());
+                        } else {
+                            subq1.and_where(no_ints.clone());
+                        }
+                    } else {
+                        subq1.and_where(int_col.gte(ceiled));
+                    }
+                    if op == PrimitiveOperator::GreaterThan {
+                        subq2.and_where(float_col.gt(f));
+                    } else {
+                        subq2.and_where(float_col.gte(f));
+                    }
                 }
-                PrimitiveOperator::GreaterThanOrEqual => {
-                    // int >= 1.4 means int >= 2 (ceiling)
-                    subq1.and_where(int_col.gte(ceiled));
-                    subq2.and_where(float_col.gte(f));
-                }
-                PrimitiveOperator::LessThan => {
-                    // int < 1.4 means int <= 1 (floor)
-                    subq1.and_where(int_col.lte(floored));
-                    subq2.and_where(float_col.lt(f));
-                }
-                PrimitiveOperator::LessThanOrEqual => {
-                    // int <= 1.4 means int <= 1 (floor)
-                    subq1.and_where(int_col.lte(floored));
-                    subq2.and_where(float_col.lte(f));
+                PrimitiveOperator::LessThan | PrimitiveOperator::LessThanOrEqual => {
+                    if !in_i64_range {
+                        if f > 0.0 {
+                            subq1.and_where(all_ints.clone());
+                        } else {
+                            subq1.and_where(no_ints.clone());
+                        }
+                    } else {
+                        subq1.and_where(int_col.lte(floored));
+                    }
+                    if op == PrimitiveOperator::LessThan {
+                        subq2.and_where(float_col.lt(f));
+                    } else {
+                        subq2.and_where(float_col.lte(f));
+                    }
                 }
             }
         }
