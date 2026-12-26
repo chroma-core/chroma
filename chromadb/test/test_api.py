@@ -1523,6 +1523,25 @@ def test_update_query(client):
     )
 
 
+def test_persistent_query_after_buffered_update(local_persist_api):
+    collection = local_persist_api.create_collection(
+        "buffered_update", metadata={"hnsw:batch_size": 3}
+    )
+    # Fill the HNSW batch, then leave the updated vector in the brute-force index.
+    collection.add(ids=["a", "b", "c"], embeddings=[[2.0, 0.0], [5.0, 0.0], [7.0, 0.0]])
+    collection.update(ids=["a"], embeddings=[[0.0, 0.0]])
+
+    # The old vector for "a" ranks behind the update for the first query
+    # and ahead of it for the second. Only the updated vector should count.
+    results = collection.query(
+        query_embeddings=[[0.0, 0.0], [2.0, 0.0], [7.0, 0.0]],
+        n_results=2,
+        include=["distances"],
+    )
+    assert results["ids"] == [["a", "b"], ["a", "b"], ["c", "b"]]
+    assert results["distances"] == [[0.0, 25.0], [4.0, 9.0], [0.0, 4.0]]
+
+
 def test_get_nearest_neighbors_where_n_results_more_than_element(client):
     client.reset()
     collection = client.create_collection("testspace")
