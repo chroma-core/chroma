@@ -8,17 +8,13 @@ class Batch:
     _ids_to_records: Dict[str, LogRecord]
     _deleted_ids: Set[str]
     _written_ids: Set[str]
-    _upsert_add_ids: Set[str]  # IDs that are being added in an upsert
-    add_count: int
-    update_count: int
+    _added_ids: Set[str]  # Written IDs that did not exist before this batch
 
     def __init__(self) -> None:
         self._ids_to_records = {}
         self._deleted_ids = set()
         self._written_ids = set()
-        self._upsert_add_ids = set()
-        self.add_count = 0
-        self.update_count = 0
+        self._added_ids = set()
 
     def __len__(self) -> int:
         """Get the number of changes in this batch"""
@@ -47,60 +43,39 @@ class Batch:
         return id in self._deleted_ids
 
     @property
+    def add_count(self) -> int:
+        return len(self._added_ids)
+
+    @property
+    def update_count(self) -> int:
+        return len(self._written_ids) - len(self._added_ids)
+
+    @property
     def delete_count(self) -> int:
         return len(self._deleted_ids)
 
     def apply(self, record: LogRecord, exists_already: bool = False) -> None:
-        """Apply an embedding record to this batch. Records passed to this method are assumed to be validated for correctness.
-        For example, a delete or update presumes the ID exists in the index. An add presumes the ID does not exist in the index.
-        The exists_already flag should be set to True if the ID does exist in the index, and False otherwise.
+        """Apply a validated operation.
+
+        For an upsert, exists_already says whether the ID was present.
         """
         id = record["record"]["id"]
-        if record["record"]["operation"] == Operation.DELETE:
-            # If the ID was previously written, remove it from the written set
-            # And update the add/update/delete counts
-            if id in self._written_ids:
-                self._written_ids.remove(id)
-                if self._ids_to_records[id]["record"]["operation"] == Operation.ADD:
-                    self.add_count -= 1
-                elif (
-                    self._ids_to_records[id]["record"]["operation"] == Operation.UPDATE
-                ):
-                    self.update_count -= 1
-                    self._deleted_ids.add(id)
-                elif (
-                    self._ids_to_records[id]["record"]["operation"] == Operation.UPSERT
-                ):
-                    if id in self._upsert_add_ids:
-                        self.add_count -= 1
-                        self._upsert_add_ids.remove(id)
-                    else:
-                        self.update_count -= 1
-                        self._deleted_ids.add(id)
-            elif id not in self._deleted_ids:
+        op = record["record"]["operation"]
+        if op == Operation.DELETE:
+            self._written_ids.discard(id)
+            self._ids_to_records.pop(id, None)
+            if id in self._added_ids:
+                self._added_ids.remove(id)
+            else:
                 self._deleted_ids.add(id)
+            return
 
-            # Remove the record from the batch
-            if id in self._ids_to_records:
-                del self._ids_to_records[id]
+        # Only the first write classifies an ID. A re-add after a pending
+        # deletion replaces a vector that is still in the underlying index.
+        if id not in self._written_ids and id not in self._deleted_ids:
+            if op == Operation.ADD or (op == Operation.UPSERT and not exists_already):
+                self._added_ids.add(id)
 
-        else:
-            self._ids_to_records[id] = record
-            self._written_ids.add(id)
-
-            # If the ID was previously deleted, remove it from the deleted set
-            # And update the delete count
-            if id in self._deleted_ids:
-                self._deleted_ids.remove(id)
-
-            # Update the add/update counts
-            if record["record"]["operation"] == Operation.UPSERT:
-                if not exists_already:
-                    self.add_count += 1
-                    self._upsert_add_ids.add(id)
-                else:
-                    self.update_count += 1
-            elif record["record"]["operation"] == Operation.ADD:
-                self.add_count += 1
-            elif record["record"]["operation"] == Operation.UPDATE:
-                self.update_count += 1
+        self._deleted_ids.discard(id)
+        self._written_ids.add(id)
+        self._ids_to_records[id] = record
