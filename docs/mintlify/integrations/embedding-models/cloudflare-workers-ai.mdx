@@ -9,6 +9,8 @@ You can also optionally use the Cloudflare AI Gateway for a more customized solu
 <CodeGroup>
 
 ```python Python
+import os
+
 from chromadb.utils.embedding_functions import CloudflareWorkersAIEmbeddingFunction
 
 os.environ["CHROMA_CLOUDFLARE_API_KEY"] = "<INSERT API KEY HERE>"
