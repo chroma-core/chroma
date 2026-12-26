@@ -113,6 +113,27 @@ def test_query_result_to_dfs() -> None:
     assert list(df.columns) == ["embedding", "document", "metadata", "distance"]
 
 
+def test_query_result_embeddings_are_lists() -> None:
+    # Query embeddings should be converted to lists of floats, matching the get
+    # path and the _transform_embeddings docstring. The nested query structure
+    # previously left them as numpy arrays.
+    query_result: QueryResult = {
+        "ids": [["id1", "id2"]],
+        "embeddings": [[np.array([1.0, 2.0]), np.array([3.0, 4.0])]],
+        "documents": [["doc1", "doc2"]],
+        "metadatas": [[{"key": "value1"}, {"key": "value2"}]],
+        "distances": [[0.1, 0.2]],
+        "uris": [["uri1", "uri2"]],
+        "data": [[np.array([1, 2, 3]), np.array([4, 5, 6])]],
+        "included": ["embeddings"],
+    }
+
+    df = query_result_to_dfs(query_result)[0]
+    embedding = df["embedding"].iloc[0]
+    assert isinstance(embedding, list)
+    assert embedding == [1.0, 2.0]
+
+
 def test_get_result_to_df() -> None:
     get_result: GetResult = {
         "ids": ["id1", "id2"],
@@ -182,3 +203,28 @@ def test_get_result_to_df_with_missing_fields() -> None:
     assert df["document"].tolist() == ["doc1", "doc2"]
     assert "metadata" not in df.columns
     assert "embedding" not in df.columns
+
+
+def test_get_result_ndarray_embeddings() -> None:
+    for rows in ([], [[0.0]], [[1.0, 2.0], [3.0, 4.0]]):
+        result = cast(
+            GetResult,
+            {
+                "ids": [str(i) for i in range(len(rows))],
+                "embeddings": np.asarray(rows),
+                "included": ["embeddings"],
+            },
+        )
+        assert get_result_to_df(result)["embedding"].tolist() == rows
+
+
+def test_query_result_empty_embeddings() -> None:
+    result = cast(
+        QueryResult,
+        {
+            "ids": [[]],
+            "embeddings": [[]],
+            "included": ["embeddings"],
+        },
+    )
+    assert query_result_to_dfs(result)[0]["embedding"].empty
