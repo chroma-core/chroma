@@ -693,16 +693,45 @@ def _value_criterion(
 
     if is_numeric(value) or (isinstance(value, list) and is_numeric(value[0])):
         int_col, float_col = metadata_t.int_value, metadata_t.float_value
+
+        scalar = value if not isinstance(value, list) else value[0]
+        import math
+
+        is_float_with_fraction = (
+            isinstance(scalar, float)
+            and math.isfinite(scalar)
+            and scalar % 1 != 0
+        )
+
         if op in ("$eq", "$ne"):
-            expr = (int_col == p_val) | (float_col == p_val)
+            if is_float_with_fraction:
+                expr = float_col == p_val
+            else:
+                expr = (int_col == p_val) | (float_col == p_val)
         elif op == "$gt":
-            expr = (int_col > p_val) | (float_col > p_val)
+            if is_float_with_fraction:
+                int_bound = ParameterValue(math.ceil(scalar))
+                expr = (int_col >= int_bound) | (float_col > p_val)
+            else:
+                expr = (int_col > p_val) | (float_col > p_val)
         elif op == "$gte":
-            expr = (int_col >= p_val) | (float_col >= p_val)
+            if is_float_with_fraction:
+                int_bound = ParameterValue(math.ceil(scalar))
+                expr = (int_col >= int_bound) | (float_col >= p_val)
+            else:
+                expr = (int_col >= p_val) | (float_col >= p_val)
         elif op == "$lt":
-            expr = (int_col < p_val) | (float_col < p_val)
+            if is_float_with_fraction:
+                int_bound = ParameterValue(math.floor(scalar))
+                expr = (int_col <= int_bound) | (float_col < p_val)
+            else:
+                expr = (int_col < p_val) | (float_col < p_val)
         elif op == "$lte":
-            expr = (int_col <= p_val) | (float_col <= p_val)
+            if is_float_with_fraction:
+                int_bound = ParameterValue(math.floor(scalar))
+                expr = (int_col <= int_bound) | (float_col <= p_val)
+            else:
+                expr = (int_col <= p_val) | (float_col <= p_val)
         else:
             expr = int_col.isin(p_val) | float_col.isin(p_val)
     else:
