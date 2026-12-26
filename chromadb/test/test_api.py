@@ -1494,6 +1494,25 @@ def test_multiple_collections(client):
     assert results2["ids"][0][0] == ids2[0]
 
 
+def test_persistent_query_after_buffered_readd(local_persist_api):
+    collection = local_persist_api.create_collection(
+        "buffered_readd", metadata={"hnsw:batch_size": 4, "hnsw:sync_threshold": 4}
+    )
+    collection.add(ids=["a", "b", "c", "d"], embeddings=[[1.0], [2.0], [5.0], [11.0]])
+    collection.delete(ids=["a"])
+    collection.add(ids=["a"], embeddings=[[16.0]])
+
+    def nearest():
+        return collection.query(query_embeddings=[[0.0]], n_results=1)["ids"]
+
+    # The old "a" must not consume the only slot or reappear after deletion.
+    assert nearest() == [["b"]]
+    collection.delete(ids=["a"])
+    assert nearest() == [["b"]]
+    collection.add(ids=["e"], embeddings=[[32.0]])  # Flush the batch.
+    assert nearest() == [["b"]]
+
+
 def test_update_query(client):
     client.reset()
     collection = client.create_collection("test_update_query")
