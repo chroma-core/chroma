@@ -839,6 +839,21 @@ def test_metadata_validation_update(client):
         collection.update(ids=["id1"], metadatas={"value": {"nested": "5"}})
 
 
+def test_metadata_int64_range_validation(client):
+    client.reset()
+    collection = client.create_collection("test_metadata_int64_range")
+    with pytest.raises(ValueError, match="64-bit integer"):
+        collection.add(
+            ids=["id1"],
+            embeddings=[[1.1, 2.3, 3.2]],
+            metadatas=[{"n": 2**63}],
+        )
+
+    collection.add(ids=["id1"], embeddings=[[1.1, 2.3, 3.2]])
+    with pytest.raises(ValueError, match="64-bit integer"):
+        collection.update(ids=["id1"], metadatas=[{"n": [2**63 + 1]}])
+
+
 def test_where_validation_get(client):
     client.reset()
     collection = client.create_collection("test_where_validation")
