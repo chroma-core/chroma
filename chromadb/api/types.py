@@ -133,6 +133,8 @@ __all__ = [
     "validate_sparse_vectors",
 ]
 META_KEY_CHROMA_DOCUMENT = "chroma:document"
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
 T = TypeVar("T")
 OneOrMany = Union[T, List[T]]
 
@@ -1047,6 +1049,15 @@ def validate_ids(ids: IDs) -> IDs:
     return ids
 
 
+def _validate_metadata_int_range(key: str, value: int) -> None:
+    """Validates that an integer metadata value fits in a signed 64-bit integer."""
+    if value < _INT64_MIN or value > _INT64_MAX:
+        raise ValueError(
+            f"Expected metadata value for key '{key}' to be a 64-bit integer in the "
+            f"range [{_INT64_MIN}, {_INT64_MAX}], got {value}"
+        )
+
+
 def _validate_metadata_list_value(key: str, value: list) -> None:
     """Validates a list metadata value: must be non-empty and homogeneously typed."""
     if len(value) == 0:
@@ -1064,6 +1075,8 @@ def _validate_metadata_list_value(key: str, value: list) -> None:
                 f"Expected metadata list value for key '{key}' to contain only str, int, float, or bool "
                 f"and all elements must be the same type, got {value}"
             )
+        if item_type is int:
+            _validate_metadata_int_range(key, item)
 
 
 def validate_metadata(metadata: Metadata) -> Metadata:
@@ -1099,6 +1112,8 @@ def validate_metadata(metadata: Metadata) -> Metadata:
             raise ValueError(
                 f"Expected metadata value to be a str, int, float, bool, SparseVector, list, or None, got {value} which is a {type(value).__name__}"
             )
+        elif isinstance(value, int) and not isinstance(value, bool):
+            _validate_metadata_int_range(key, value)
     return metadata
 
 
@@ -1127,6 +1142,8 @@ def validate_update_metadata(metadata: UpdateMetadata) -> UpdateMetadata:
             raise ValueError(
                 f"Expected metadata value to be a str, int, float, bool, SparseVector, list, or None, got {value}"
             )
+        elif isinstance(value, int) and not isinstance(value, bool):
+            _validate_metadata_int_range(key, value)
     return metadata
 
 

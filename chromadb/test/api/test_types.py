@@ -1,6 +1,13 @@
 import pytest
 from typing import List, cast, Dict, Any
-from chromadb.api.types import Documents, Image, Document, Embeddings
+from chromadb.api.types import (
+    Document,
+    Documents,
+    Embeddings,
+    Image,
+    validate_metadata,
+    validate_update_metadata,
+)
 from chromadb.utils.embedding_functions import (
     EmbeddingFunction,
     register_embedding_function,
@@ -103,3 +110,23 @@ def test_embedding_function_results_format_when_response_is_invalid() -> None:
         from chromadb.api.types import normalize_embeddings
 
         normalize_embeddings(result)
+
+
+@pytest.mark.parametrize("value", [-(2**63), 2**63 - 1])
+def test_metadata_accepts_int64_boundary_values(value: int) -> None:
+    assert validate_metadata({"n": value}) == {"n": value}
+    assert validate_update_metadata({"n": value}) == {"n": value}
+    assert validate_metadata({"n": [value]}) == {"n": [value]}
+    assert validate_update_metadata({"n": [value]}) == {"n": [value]}
+
+
+@pytest.mark.parametrize("value", [-(2**63) - 1, 2**63, 2**63 + 1, 10**400])
+def test_metadata_rejects_integers_outside_int64_range(value: int) -> None:
+    with pytest.raises(ValueError, match="64-bit integer"):
+        validate_metadata({"n": value})
+    with pytest.raises(ValueError, match="64-bit integer"):
+        validate_update_metadata({"n": value})
+    with pytest.raises(ValueError, match="64-bit integer"):
+        validate_metadata({"n": [value]})
+    with pytest.raises(ValueError, match="64-bit integer"):
+        validate_update_metadata({"n": [value]})
