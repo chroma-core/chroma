@@ -507,11 +507,22 @@ impl SqliteSysDb {
         let mut configuration_json_str = None;
         let mut schema_str = None;
         if let Some(configuration) = configuration {
-            let collections = self
+            // Reserve the writer before reading the configuration. Upgrading a
+            // read transaction while another writer is active can fail with
+            // SQLITE_BUSY without waiting. A dimension update already wrote above.
+            if dimension.is_none() {
+                self.db
+                    .begin_immediate(&mut *tx)
+                    .await
+                    .map_err(|e| UpdateCollectionError::Internal(e.into()))?;
+            }
+            let collection = self
                 .get_collections_with_conn(&mut *tx, Some(collection_id), None, None, None, None, 0)
-                .await;
-            let collections = collections.unwrap();
-            let collection = collections.into_iter().next().unwrap();
+                .await
+                .map_err(|e| e.boxed())?
+                .into_iter()
+                .next()
+                .ok_or_else(|| UpdateCollectionError::NotFound(collection_id.to_string()))?;
             // if schema exists, update schema instead of configuration
             if let Some(mut existing_schema) = collection.schema {
                 existing_schema.update(&configuration);
@@ -1815,6 +1826,79 @@ mod tests {
             VectorIndexConfiguration::Hnsw(hnsw) => {
                 assert_eq!(hnsw.ef_search, 10);
             }
+            _ => panic!("Expected HNSW configuration"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_update_configuration_during_another_collection_delete() {
+        let db = get_new_sqlite_db().await;
+        let sysdb = SqliteSysDb::new(db, "default".into(), "default".into());
+        let keep = CollectionUuid::new();
+        let remove = CollectionUuid::new();
+        for (id, name) in [(keep, "keep"), (remove, "remove")] {
+            sysdb
+                .create_collection(
+                    "default_tenant".into(),
+                    "default_database".into(),
+                    id,
+                    name.into(),
+                    vec![],
+                    Some(InternalCollectionConfiguration::default_hnsw()),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+
+        // Hold the writer while both updates start. Only the surviving
+        // collection should be updated once the delete commits.
+        let mut tx = sysdb.db.get_conn().begin().await.unwrap();
+        assert!(sysdb
+            .delete_collection_with_conn(
+                &mut *tx,
+                "default_tenant".into(),
+                "default_database".into(),
+                remove,
+                vec![],
+            )
+            .await
+            .unwrap());
+        let update = |id| {
+            sysdb.update_collection(
+                id,
+                None,
+                None,
+                None,
+                Some(InternalUpdateCollectionConfiguration {
+                    vector_index: Some(UpdateVectorIndexConfiguration::Hnsw(Some(
+                        UpdateHnswConfiguration {
+                            ef_search: Some(128),
+                            ..Default::default()
+                        },
+                    ))),
+                    embedding_function: None,
+                }),
+            )
+        };
+        let (kept, removed, ()) = tokio::join!(update(keep), update(remove), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tx.commit().await.unwrap();
+        });
+        kept.unwrap();
+        assert!(matches!(removed, Err(UpdateCollectionError::NotFound(_))));
+
+        let collections = sysdb
+            .get_collections(GetCollectionsOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].collection_id, keep);
+        match &collections[0].config.vector_index {
+            VectorIndexConfiguration::Hnsw(hnsw) => assert_eq!(hnsw.ef_search, 128),
             _ => panic!("Expected HNSW configuration"),
         }
     }
