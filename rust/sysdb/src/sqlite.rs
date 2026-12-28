@@ -184,6 +184,13 @@ impl SqliteSysDb {
             .begin()
             .await
             .map_err(|e| DeleteDatabaseError::Internal(e.into()))?;
+        // Take the write lock before reading. A deferred transaction that reads
+        // and then writes cannot wait for a concurrent writer, so SQLite fails
+        // the lock upgrade with SQLITE_BUSY instead of honoring busy_timeout.
+        self.db
+            .begin_immediate(&mut *tx)
+            .await
+            .map_err(|e| DeleteDatabaseError::Internal(e.into()))?;
 
         let collections = self
             .get_collections_with_conn(
@@ -478,6 +485,15 @@ impl SqliteSysDb {
             .db
             .get_conn()
             .begin()
+            .await
+            .map_err(|e| UpdateCollectionError::Internal(e.into()))?;
+        // Take the write lock before reading the existing configuration. A
+        // deferred transaction that reads and then writes cannot wait for a
+        // concurrent writer (e.g. a delete of another collection), so SQLite
+        // fails the lock upgrade with SQLITE_BUSY instead of honoring
+        // busy_timeout.
+        self.db
+            .begin_immediate(&mut *tx)
             .await
             .map_err(|e| UpdateCollectionError::Internal(e.into()))?;
 
@@ -1743,6 +1759,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(collections[0].dimension, Some(winner as i32));
+    }
+
+    #[tokio::test]
+    async fn update_collection_waits_for_concurrent_writer() {
+        let db = get_new_sqlite_db().await;
+        let sysdb = SqliteSysDb::new(db.clone(), "default".to_string(), "default".to_string());
+        let id = CollectionUuid::new();
+        sysdb
+            .create_collection(
+                "default_tenant".into(),
+                "default_database".into(),
+                id,
+                "concurrent_update".into(),
+                vec![],
+                Some(InternalCollectionConfiguration::default_hnsw()),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+
+        // Hold the write lock on another connection, as a concurrent delete of
+        // a different collection would.
+        let mut writer = db.get_conn().begin().await.unwrap();
+        db.begin_immediate(&mut *writer).await.unwrap();
+
+        let update = sysdb.update_collection(
+            id,
+            None,
+            None,
+            None,
+            Some(InternalUpdateCollectionConfiguration {
+                vector_index: Some(UpdateVectorIndexConfiguration::Hnsw(Some(
+                    UpdateHnswConfiguration {
+                        ef_search: Some(128),
+                        ..Default::default()
+                    },
+                ))),
+                embedding_function: None,
+            }),
+        );
+        // Give the update time to reach the point where it needs the write
+        // lock, then release it.
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            writer.commit().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(update, release);
+        result.unwrap();
+
+        let collections = sysdb
+            .get_collections(GetCollectionsOptions {
+                collection_id: Some(id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        match &collections[0].config.vector_index {
+            VectorIndexConfiguration::Hnsw(hnsw) => assert_eq!(hnsw.ef_search, 128),
+            _ => panic!("Expected HNSW configuration"),
+        }
     }
 
     #[tokio::test]
