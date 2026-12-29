@@ -188,7 +188,7 @@ class Collection(CollectionCommon["ServerAPI"]):
             database=self.database,
         )
         return self._transform_get_response(
-            response=get_results, include=get_request["include"]
+            response=get_results, include=include
         )
 
     def peek(self, limit: int = 10) -> GetResult:
@@ -293,7 +293,7 @@ class Collection(CollectionCommon["ServerAPI"]):
         )
 
         return self._transform_query_response(
-            response=query_results, include=query_request["include"]
+            response=query_results, include=include
         )
 
     def modify(
