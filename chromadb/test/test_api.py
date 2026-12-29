@@ -4021,3 +4021,59 @@ class TestRoundTripConversion:
         # Reconstruct and compare group_by
         restored = Search(group_by=GroupBy.from_dict(search_dict["group_by"]))
         assert restored.to_dict()["group_by"] == search_dict["group_by"]
+
+
+
+def test_include_data_does_not_mutate_or_leak_uris() -> None:
+    from chromadb.api.models.AsyncCollection import AsyncCollection
+    from chromadb.api.models.Collection import Collection
+
+    for cls in (Collection, AsyncCollection):
+        collection = object.__new__(cls)
+        collection._data_loader = lambda uris: ["loaded"] * len(uris)
+
+        include = ["data"]
+        get_request = collection._validate_and_prepare_get_request(
+            ids=["1"], where=None, where_document=None, include=include
+        )
+        assert include == ["data"]
+        assert "uris" in get_request["include"]
+        get_result = collection._transform_get_response(
+            response={
+                "ids": ["1"],
+                "embeddings": None,
+                "documents": None,
+                "uris": ["uri-1"],
+                "included": ["data"],
+                "data": None,
+                "metadatas": None,
+            },
+            include=include,
+        )
+        assert get_result["uris"] is None
+        assert get_result["data"] == ["loaded"]
+
+        query_request = collection._validate_and_prepare_query_request(
+            query_embeddings=[[0.1]],
+            n_results=1,
+            where=None,
+            where_document=None,
+            include=include,
+        )
+        assert include == ["data"]
+        assert "uris" in query_request["include"]
+        query_result = collection._transform_query_response(
+            response={
+                "ids": [["1"]],
+                "embeddings": None,
+                "documents": None,
+                "uris": [["uri-1"]],
+                "included": ["data"],
+                "data": None,
+                "metadatas": None,
+                "distances": None,
+            },
+            include=include,
+        )
+        assert query_result["uris"] is None
+        assert query_result["data"] == [["loaded"]]
