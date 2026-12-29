@@ -1,9 +1,11 @@
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from unittest.mock import patch
 
 import pytest
 
 from chromadb import SparseVector
+from chromadb.utils.embedding_functions import chroma_bm25_embedding_function as bm25
 from chromadb.utils.embedding_functions.chroma_bm25_embedding_function import (
     DEFAULT_CHROMA_BM25_STOPWORDS,
     ChromaBm25EmbeddingFunction,
@@ -85,6 +87,20 @@ def test_generates_embeddings_for_multiple_documents() -> None:
         for value in embedding.values:
             assert value > 0
             assert math.isfinite(value)
+
+
+def test_tokenizer_is_local_to_each_batch() -> None:
+    embedder = ChromaBm25EmbeddingFunction(stopwords=["SKIP"], include_tokens=True)
+    texts = ["skip growing", "", "SKIP grows growing", "trees"]
+    expected = [embedder([text])[0] for text in texts]
+
+    with patch.object(
+        bm25, "get_english_stemmer", wraps=bm25.get_english_stemmer
+    ) as stemmer:
+        assert embedder(texts) == expected
+        stemmer.assert_called_once()
+        assert embedder.embed_query(texts) == expected
+        assert stemmer.call_count == 2
 
 
 def test_embed_query_matches_call() -> None:

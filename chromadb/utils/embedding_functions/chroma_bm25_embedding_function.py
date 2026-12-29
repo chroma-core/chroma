@@ -78,9 +78,7 @@ class ChromaBm25EmbeddingFunction(SparseEmbeddingFunction[Documents]):
 
         self._hasher = Murmur3AbsHasher()
 
-    def _encode(self, text: str) -> SparseVector:
-        stemmer = get_english_stemmer()
-        tokenizer = Bm25Tokenizer(stemmer, self._stopword_list, self.token_max_length)
+    def _encode(self, text: str, tokenizer: Bm25Tokenizer) -> SparseVector:
         tokens = tokenizer.tokenize(text)
 
         if not tokens:
@@ -119,8 +117,13 @@ class ChromaBm25EmbeddingFunction(SparseEmbeddingFunction[Documents]):
         if not input:
             return sparse_vectors
 
+        # Snowball stemmers are stateful. Reuse one within the batch, but never
+        # share it between concurrent calls on the same embedding function.
+        tokenizer = Bm25Tokenizer(
+            get_english_stemmer(), self._stopword_list, self.token_max_length
+        )
         for document in input:
-            sparse_vectors.append(self._encode(document))
+            sparse_vectors.append(self._encode(document, tokenizer))
 
         return sparse_vectors
 
