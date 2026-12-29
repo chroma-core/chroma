@@ -23,6 +23,9 @@ def add_and_validate(
     assert results["documents"] == documents
     # Using integers instead of floats to avoid floating point comparison issues
     assert np.array_equal(results["embeddings"], embeddings)  # type: ignore
+    assert all(
+        embedding.dtype == np.float32 for embedding in results["embeddings"]  # type: ignore
+    )
 
 
 def test_py_list_of_numpy(client: ClientAPI) -> None:
