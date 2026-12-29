@@ -4021,3 +4021,14 @@ class TestRoundTripConversion:
         # Reconstruct and compare group_by
         restored = Search(group_by=GroupBy.from_dict(search_dict["group_by"]))
         assert restored.to_dict()["group_by"] == search_dict["group_by"]
+
+
+def test_validate_where_rejects_heterogeneous_in_lists() -> None:
+    from chromadb.api.types import validate_where
+
+    for values in ([1, True], [True, 1], [None, None], [[1], [2]], [{"a": 1}]):
+        with pytest.raises(ValueError):
+            validate_where({"count": {"$in": values}})
+
+    validate_where({"count": {"$in": [1, 2]}})
+    validate_where({"flag": {"$in": [True, False]}})
