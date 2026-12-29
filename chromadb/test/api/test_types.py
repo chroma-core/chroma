@@ -1,6 +1,12 @@
 import pytest
 from typing import List, cast, Dict, Any
-from chromadb.api.types import Documents, Image, Document, Embeddings
+from chromadb.api.types import (
+    Documents,
+    Image,
+    Document,
+    Embeddings,
+    validate_embeddings,
+)
 from chromadb.utils.embedding_functions import (
     EmbeddingFunction,
     register_embedding_function,
@@ -58,6 +64,22 @@ def test_embedding_function_results_format_when_response_is_valid() -> None:
     embeddings = ef(random_documents())
     for i, e in enumerate(embeddings):
         assert np.array_equal(e, valid_embeddings[i])
+
+
+def test_validate_embeddings_rejects_non_1d_embeddings() -> None:
+    with pytest.raises(ValueError, match="2-dimensional"):
+        validate_embeddings(cast(Embeddings, [np.zeros((2, 3))]))
+    with pytest.raises(ValueError, match="3-dimensional"):
+        validate_embeddings(cast(Embeddings, [np.zeros((2, 3, 4))]))
+    with pytest.raises(ValueError, match="at position 1"):
+        validate_embeddings(
+            cast(Embeddings, [np.zeros(3), np.zeros((2, 3))])
+        )
+
+
+def test_validate_embeddings_accepts_1d_embeddings() -> None:
+    validate_embeddings(cast(Embeddings, [np.zeros(3), np.ones(3)]))
+
 
 
 def test_embedding_function_results_format_when_response_is_invalid() -> None:
