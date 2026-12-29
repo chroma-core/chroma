@@ -1277,7 +1277,8 @@ def validate_where(where: Where) -> None:
                     )
                 if isinstance(operand, list) and (
                     len(operand) == 0
-                    or not all(isinstance(x, type(operand[0])) for x in operand)
+                    or type(operand[0]) not in (str, int, float, bool)
+                    or not all(type(x) is type(operand[0]) for x in operand)
                 ):
                     raise ValueError(
                         f"Expected where operand value to be a non-empty list, and all values to be of the same type "
