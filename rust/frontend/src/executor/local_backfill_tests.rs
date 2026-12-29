@@ -188,6 +188,23 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn with_pending_writes() -> (Self, Log) {
+        let mut f = Self::new().await;
+        f.segments.collection.dimension = Some(3);
+        f.sysdb.add_collection(f.segments.collection.clone());
+        // Replace the placeholder log record with writes carrying real vectors.
+        sqlx::query("DELETE FROM embeddings_queue WHERE seq_id = 4")
+            .execute(f.db.get_conn())
+            .await
+            .unwrap();
+        let log = Log::Sqlite(SqliteLog::new(
+            f.db.clone(),
+            "default".into(),
+            "default".into(),
+        ));
+        (f, log)
+    }
+
     async fn stop(mut self) {
         if !self.compactor_joined {
             self.executor.compactor_handle.stop();
@@ -346,6 +363,117 @@ async fn stopped_compactor_reports_request_failures() {
 }
 
 #[tokio::test]
+async fn knn_does_not_hydrate_a_hit_from_a_later_replay() {
+    use chroma_types::operator::{KnnBatch, KnnProjection, Scan};
+    use chroma_types::{MetadataValue, UpdateMetadataValue};
+
+    let (mut f, mut log) = Fixture::with_pending_writes().await;
+    let collection = &f.segments.collection;
+    let collection_id = collection.collection_id;
+    // Queue writes without triggering automatic replay, so the second one can
+    // be replayed concurrently with the query.
+    for tag in [20, 24] {
+        log.push_logs(
+            &collection.tenant,
+            chroma_types::DatabaseName::new(collection.database.clone()).unwrap(),
+            collection_id,
+            vec![OperationRecord {
+                id: "hit".into(),
+                embedding: Some(vec![tag as f32, 1.0, 0.0]),
+                encoding: Some(chroma_types::ScalarEncoding::FLOAT32),
+                document: Some(tag.to_string()),
+                metadata: Some(HashMap::from([(
+                    "tag".into(),
+                    UpdateMetadataValue::Int(tag),
+                )])),
+                operation: Operation::Upsert,
+            }],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        if tag == 20 {
+            f.executor
+                .try_backfill_collection(&f.segments)
+                .await
+                .unwrap();
+        }
+    }
+    let plan = Knn {
+        scan: Scan {
+            collection_and_segments: f.segments.clone(),
+            shard_index: 0,
+            num_shards: 1,
+            log_upper_bound_offset: 0,
+        },
+        filter: Filter {
+            query_ids: Some(vec!["hit".into()]),
+            where_clause: None,
+        },
+        knn: KnnBatch {
+            embeddings: vec![vec![32.0, 1.0, 0.0]],
+            fetch: 1,
+        },
+        proj: KnnProjection {
+            projection: Projection {
+                embedding: true,
+                document: true,
+                metadata: true,
+            },
+            distance: true,
+        },
+    };
+    let get = Get {
+        scan: plan.scan.clone(),
+        filter: plan.filter.clone(),
+        limit: Limit {
+            offset: 0,
+            limit: None,
+        },
+        proj: plan.proj.projection.clone(),
+    };
+    let compactor = f.executor.compactor_handle.clone();
+    // Poll the query first. Its purge and the concurrent replay go to the
+    // same actor, so a second purge during projection would see the new tag.
+    let (result, replay) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            biased;
+            f.executor.knn(plan, |_| async { unreachable!() }),
+            compactor.request(BackfillMessage { collection_id }, None),
+        )
+    })
+    .await
+    .expect("a query must not wait for the compactor while holding the index read lock");
+    replay.unwrap().unwrap();
+    let result = result.unwrap();
+    let hit = &result.results[0].records[0];
+    let x = hit.record.embedding.as_ref().unwrap()[0];
+    assert!(x == 20.0 || x == 24.0);
+    assert_eq!(hit.distance, Some((32.0 - x).powi(2)));
+    assert_eq!(
+        hit.record.metadata.as_ref().unwrap()["tag"],
+        MetadataValue::Int(x as i64)
+    );
+    assert_eq!(hit.record.document, Some(x.to_string()));
+
+    // Once replay has completed the next read must see the update.
+    let result = f
+        .executor
+        .get(get, |_| async { unreachable!() })
+        .await
+        .unwrap();
+    let record = &result.result.records[0];
+    assert_eq!(record.embedding.as_ref().unwrap()[0], 24.0);
+    assert_eq!(
+        record.metadata.as_ref().unwrap()["tag"],
+        MetadataValue::Int(24)
+    );
+    assert_eq!(record.document.as_deref(), Some("24"));
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn corrupt_checkpoint_blocks_purge_until_repaired() {
     for backfill_fails in [false, true] {
         let mut f = Fixture::new().await;
@@ -473,18 +601,7 @@ impl MetricCapture {
 #[tokio::test]
 async fn repeated_reads_skip_replay_and_inspection_but_eviction_replays_tail() {
     use chroma_types::operator::{KnnBatch, KnnProjection, Scan};
-    let mut f = Fixture::new().await;
-    f.segments.collection.dimension = Some(3);
-    f.sysdb.add_collection(f.segments.collection.clone());
-    sqlx::query("DELETE FROM embeddings_queue WHERE seq_id = 4")
-        .execute(f.db.get_conn())
-        .await
-        .unwrap();
-    let mut log = Log::Sqlite(SqliteLog::new(
-        f.db.clone(),
-        "default".into(),
-        "default".into(),
-    ));
+    let (mut f, mut log) = Fixture::with_pending_writes().await;
     log.push_logs(
         &f.segments.collection.tenant,
         chroma_types::DatabaseName::new(f.segments.collection.database.clone()).unwrap(),

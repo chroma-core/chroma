@@ -362,31 +362,23 @@ impl LocalHnswSegmentReader {
         }
     }
 
-    pub async fn get_embedding_by_offset_id(
-        &self,
-        offset_id: u32,
-    ) -> Result<Vec<f32>, LocalHnswSegmentReaderError> {
-        let guard = self.index.inner.read().await;
+    /// Pin the current index contents for the duration of a multi-step read.
+    pub async fn read(&self) -> Result<LocalHnswReadGuard, LocalHnswSegmentReaderError> {
+        let guard = self.index.inner.clone().read_owned().await;
         if guard.failed {
             return Err(LocalHnswSegmentReaderError::HnswIndexLoadError);
         }
         if guard.deleted {
             return Err(LocalHnswSegmentReaderError::Deleted);
         }
-        if let Some(actual) = guard.id_map.dimensionality {
-            let expected = guard.index.dimensionality() as usize;
-            if actual != expected {
-                return Err(LocalHnswSegmentReaderError::DimensionalityMismatch {
-                    expected,
-                    actual,
-                });
-            }
-        }
-        guard
-            .index
-            .get(offset_id as usize)
-            .map_err(|_| LocalHnswSegmentReaderError::GetEmbeddingError)?
-            .ok_or(LocalHnswSegmentReaderError::GetEmbeddingError)
+        Ok(LocalHnswReadGuard { inner: guard })
+    }
+
+    pub async fn get_embedding_by_offset_id(
+        &self,
+        offset_id: u32,
+    ) -> Result<Vec<f32>, LocalHnswSegmentReaderError> {
+        self.read().await?.get_embedding_by_offset_id(offset_id)
     }
 
     pub async fn current_max_seq_id(
@@ -418,46 +410,21 @@ impl LocalHnswSegmentReader {
         &self,
         user_id: &String,
     ) -> Result<Vec<f32>, LocalHnswSegmentReaderError> {
-        let offset_id = self.get_offset_id_by_user_id(user_id).await?;
-        self.get_embedding_by_offset_id(offset_id).await
+        self.read().await?.get_embedding_by_user_id(user_id)
     }
 
     pub async fn get_offset_id_by_user_id(
         &self,
         user_id: &String,
     ) -> Result<u32, LocalHnswSegmentReaderError> {
-        let guard = self.index.inner.read().await;
-        if guard.failed {
-            return Err(LocalHnswSegmentReaderError::HnswIndexLoadError);
-        }
-        if guard.deleted {
-            return Err(LocalHnswSegmentReaderError::Deleted);
-        }
-        guard
-            .id_map
-            .id_to_label
-            .get(user_id)
-            .cloned()
-            .ok_or(LocalHnswSegmentReaderError::IdNotFound)
+        self.read().await?.get_offset_id_by_user_id(user_id)
     }
 
     pub async fn get_user_id_by_offset_id(
         &self,
         offset_id: u32,
     ) -> Result<String, LocalHnswSegmentReaderError> {
-        let guard = self.index.inner.read().await;
-        if guard.failed {
-            return Err(LocalHnswSegmentReaderError::HnswIndexLoadError);
-        }
-        if guard.deleted {
-            return Err(LocalHnswSegmentReaderError::Deleted);
-        }
-        guard
-            .id_map
-            .label_to_id
-            .get(&offset_id)
-            .cloned()
-            .ok_or(LocalHnswSegmentReaderError::IdNotFound)
+        self.read().await?.get_user_id_by_offset_id(offset_id)
     }
 
     pub async fn query_embedding(
@@ -466,13 +433,85 @@ impl LocalHnswSegmentReader {
         embedding: Vec<f32>,
         k: u32,
     ) -> Result<Vec<RecordMeasure>, LocalHnswSegmentReaderError> {
-        let guard = self.index.inner.read().await;
-        if guard.failed {
-            return Err(LocalHnswSegmentReaderError::HnswIndexLoadError);
+        self.read()
+            .await?
+            .query_embedding(allowed_offset_ids, embedding, k)
+    }
+}
+
+/// Read methods on this guard must not reacquire the index lock. A writer
+/// waiting for this read to finish would block a second read on the same task.
+pub struct LocalHnswReadGuard {
+    inner: tokio::sync::OwnedRwLockReadGuard<Inner>,
+}
+
+impl LocalHnswReadGuard {
+    pub fn replay_complete(&self) -> bool {
+        self.inner.replay_complete
+    }
+
+    pub fn get_embedding_by_offset_id(
+        &self,
+        offset_id: u32,
+    ) -> Result<Vec<f32>, LocalHnswSegmentReaderError> {
+        let guard = &self.inner;
+        if let Some(actual) = guard.id_map.dimensionality {
+            let expected = guard.index.dimensionality() as usize;
+            if actual != expected {
+                return Err(LocalHnswSegmentReaderError::DimensionalityMismatch {
+                    expected,
+                    actual,
+                });
+            }
         }
-        if guard.deleted {
-            return Err(LocalHnswSegmentReaderError::Deleted);
-        }
+        guard
+            .index
+            .get(offset_id as usize)
+            .map_err(|_| LocalHnswSegmentReaderError::GetEmbeddingError)?
+            .ok_or(LocalHnswSegmentReaderError::GetEmbeddingError)
+    }
+
+    pub fn get_embedding_by_user_id(
+        &self,
+        user_id: &String,
+    ) -> Result<Vec<f32>, LocalHnswSegmentReaderError> {
+        let offset_id = self.get_offset_id_by_user_id(user_id)?;
+        self.get_embedding_by_offset_id(offset_id)
+    }
+
+    pub fn get_offset_id_by_user_id(
+        &self,
+        user_id: &String,
+    ) -> Result<u32, LocalHnswSegmentReaderError> {
+        let guard = &self.inner;
+        guard
+            .id_map
+            .id_to_label
+            .get(user_id)
+            .cloned()
+            .ok_or(LocalHnswSegmentReaderError::IdNotFound)
+    }
+
+    pub fn get_user_id_by_offset_id(
+        &self,
+        offset_id: u32,
+    ) -> Result<String, LocalHnswSegmentReaderError> {
+        let guard = &self.inner;
+        guard
+            .id_map
+            .label_to_id
+            .get(&offset_id)
+            .cloned()
+            .ok_or(LocalHnswSegmentReaderError::IdNotFound)
+    }
+
+    pub fn query_embedding(
+        &self,
+        allowed_offset_ids: &[u32],
+        embedding: Vec<f32>,
+        k: u32,
+    ) -> Result<Vec<RecordMeasure>, LocalHnswSegmentReaderError> {
+        let guard = &self.inner;
         if let Some(actual) = guard.id_map.dimensionality {
             let expected = guard.index.dimensionality() as usize;
             if actual != expected {

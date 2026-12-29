@@ -5,7 +5,8 @@ use chroma_distance::normalize;
 use chroma_error::ChromaError;
 use chroma_log::{BackfillMessage, LocalCompactionManager, PurgeLogsMessage};
 use chroma_segment::{
-    local_hnsw::LocalHnswSegmentReader, local_segment_manager::LocalSegmentManager,
+    local_hnsw::{LocalHnswReadGuard, LocalHnswSegmentReader},
+    local_segment_manager::LocalSegmentManager,
     sqlite_metadata::SqliteMetadataReader,
 };
 use chroma_sqlite::db::SqliteDb;
@@ -168,31 +169,57 @@ impl LocalExecutor {
         Ok(reader)
     }
 
+    // Backfill clears replay_complete under the index write lock before
+    // updating SQLite. Check it under the same read lock we keep through
+    // filtering, HNSW search and projection.
+    async fn read_index(
+        &mut self,
+        segments: &CollectionAndSegments,
+    ) -> Result<Option<LocalHnswReadGuard>, ExecutorError> {
+        while let Some(reader) = self.try_backfill_collection(segments).await? {
+            let guard = reader
+                .read()
+                .await
+                .map_err(|err| ExecutorError::Internal(Box::new(err)))?;
+            if guard.replay_complete() {
+                return Ok(Some(guard));
+            }
+            // Another replay started before we got the lock. Release it
+            // before asking the compactor to finish or retry that replay.
+        }
+        Ok(None)
+    }
+
+    // Never request another backfill or purge while holding an index read
+    // guard: the compactor may be waiting for that very guard.
+    async fn get_metadata(&self, plan: Get) -> Result<GetResult, ExecutorError> {
+        self.metadata_reader
+            .get(plan)
+            .await
+            .map_err(|err| ExecutorError::Internal(Box::new(err)))
+    }
+
     pub async fn get<F, Fut>(&mut self, plan: Get, _: F) -> Result<GetResult, ExecutorError>
     where
         F: Fn(tonic::Code) -> Fut,
         Fut: Future<Output = Result<Get, Box<dyn ChromaError>>>,
     {
-        let collection_and_segments = plan.scan.collection_and_segments.clone();
-        let hnsw_reader = self
-            .try_backfill_collection(&collection_and_segments)
-            .await?;
-        let load_embedding = plan.proj.embedding;
-        let mut result = self
-            .metadata_reader
-            .get(plan)
-            .await
-            .map_err(|err| ExecutorError::Internal(Box::new(err)))?;
-        if load_embedding {
-            if let Some(hnsw_reader) = hnsw_reader {
-                for record in &mut result.result.records {
-                    record.embedding = Some(
-                        hnsw_reader
-                            .get_embedding_by_user_id(&record.id)
-                            .await
-                            .map_err(|err| ExecutorError::Internal(Box::new(err)))?,
-                    );
-                }
+        let collection_and_segments = &plan.scan.collection_and_segments;
+        // A metadata-only get already reads from a single SQLite statement.
+        if !plan.proj.embedding {
+            self.try_backfill_collection(collection_and_segments)
+                .await?;
+            return self.get_metadata(plan).await;
+        }
+        let hnsw_reader = self.read_index(collection_and_segments).await?;
+        let mut result = self.get_metadata(plan).await?;
+        if let Some(hnsw_reader) = hnsw_reader {
+            for record in &mut result.result.records {
+                record.embedding = Some(
+                    hnsw_reader
+                        .get_embedding_by_user_id(&record.id)
+                        .map_err(|err| ExecutorError::Internal(Box::new(err)))?,
+                );
             }
         }
         Ok(result)
@@ -203,10 +230,8 @@ impl LocalExecutor {
         F: Fn(tonic::Code) -> Fut,
         Fut: Future<Output = Result<Knn, Box<dyn ChromaError>>>,
     {
-        let collection_and_segments = plan.scan.collection_and_segments.clone();
-        let hnsw_reader = self
-            .try_backfill_collection(&collection_and_segments)
-            .await?;
+        let collection_and_segments = &plan.scan.collection_and_segments;
+        let hnsw_reader = self.read_index(collection_and_segments).await?;
 
         let empty_result = Ok(KnnBatchResult {
             pulled_log_bytes: 0,
@@ -241,15 +266,8 @@ impl LocalExecutor {
                     proj: Default::default(),
                 };
 
-                let replan = {
-                    let plan = filter_plan.clone();
-                    move |_: tonic::Code| {
-                        let plan = plan.clone();
-                        async move { Ok(plan) }
-                    }
-                };
                 let allowed_uids = self
-                    .get(filter_plan, replan)
+                    .get_metadata(filter_plan)
                     .await?
                     .result
                     .records
@@ -269,7 +287,6 @@ impl LocalExecutor {
         for user_id in allowed_user_ids {
             let offset_id = hnsw_reader
                 .get_offset_id_by_user_id(&user_id)
-                .await
                 .map_err(|err| ExecutorError::Internal(Box::new(err)))?;
             allowed_offset_ids.push(offset_id);
         }
@@ -304,14 +321,12 @@ impl LocalExecutor {
                     query_embedding,
                     plan.knn.fetch,
                 )
-                .await
                 .map_err(|err| ExecutorError::Internal(Box::new(err)))?;
 
             let mut records = Vec::new();
             for RecordMeasure { offset_id, measure } in distances {
                 let user_id = hnsw_reader
                     .get_user_id_by_offset_id(offset_id)
-                    .await
                     .map_err(|err| ExecutorError::Internal(Box::new(err)))?;
                 returned_user_ids.push(user_id.clone());
                 let knn_projection = KnnProjectionRecord {
@@ -321,7 +336,6 @@ impl LocalExecutor {
                         embedding: plan.proj.projection.embedding.then_some(
                             hnsw_reader
                                 .get_embedding_by_offset_id(offset_id)
-                                .await
                                 .map_err(|err| ExecutorError::Internal(Box::new(err)))?,
                         ),
                         metadata: None,
@@ -352,14 +366,8 @@ impl LocalExecutor {
                 },
             };
 
-            let replan = {
-                let plan = projection_plan.clone();
-                move |_: tonic::Code| {
-                    let plan = plan.clone();
-                    async move { Ok(plan) }
-                }
-            };
-            let hydrated_records = self.get(projection_plan, replan).await?;
+            let hydrated_records = self.get_metadata(projection_plan).await?;
+            drop(hnsw_reader);
             let mut user_id_to_document = HashMap::new();
             let mut user_id_to_metadata = HashMap::new();
             for ProjectionRecord {
