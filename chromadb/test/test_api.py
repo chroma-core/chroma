@@ -4044,17 +4044,22 @@ def test_include_data_does_not_mutate_or_leak_uris() -> None:
                 "embeddings": None,
                 "documents": None,
                 "uris": ["uri-1"],
-                "included": ["data"],
+                "included": ["data", "uris"],
                 "data": None,
                 "metadatas": None,
             },
             include=include,
         )
         assert get_result["uris"] is None
+        assert get_result["included"] == ["data"]
         assert get_result["data"] == ["loaded"]
 
         query_request = collection._validate_and_prepare_query_request(
             query_embeddings=[[0.1]],
+            query_texts=None,
+            query_images=None,
+            query_uris=None,
+            ids=None,
             n_results=1,
             where=None,
             where_document=None,
@@ -4068,7 +4073,7 @@ def test_include_data_does_not_mutate_or_leak_uris() -> None:
                 "embeddings": None,
                 "documents": None,
                 "uris": [["uri-1"]],
-                "included": ["data"],
+                "included": ["data", "uris"],
                 "data": None,
                 "metadatas": None,
                 "distances": None,
@@ -4076,4 +4081,5 @@ def test_include_data_does_not_mutate_or_leak_uris() -> None:
             include=include,
         )
         assert query_result["uris"] is None
+        assert query_result["included"] == ["data"]
         assert query_result["data"] == [["loaded"]]
