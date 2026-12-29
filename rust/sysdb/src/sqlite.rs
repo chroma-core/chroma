@@ -481,6 +481,16 @@ impl SqliteSysDb {
             .await
             .map_err(|e| UpdateCollectionError::Internal(e.into()))?;
 
+        // Configuration updates read the existing configuration before writing.
+        // Acquire the write lock first to avoid a deferred read-to-write
+        // transaction upgrade when another connection is writing.
+        if dimension.is_none() && configuration.is_some() {
+            self.db
+                .begin_immediate(&mut *tx)
+                .await
+                .map_err(|e| UpdateCollectionError::Internal(e.into()))?;
+        }
+
         if let Some(dimension) = dimension {
             // The first writer initializes dimension; later writers must agree.
             // This statement acquires SQLite's write transaction before reading
@@ -507,11 +517,13 @@ impl SqliteSysDb {
         let mut configuration_json_str = None;
         let mut schema_str = None;
         if let Some(configuration) = configuration {
-            let collections = self
+            let collection = self
                 .get_collections_with_conn(&mut *tx, Some(collection_id), None, None, None, None, 0)
-                .await;
-            let collections = collections.unwrap();
-            let collection = collections.into_iter().next().unwrap();
+                .await
+                .map_err(|e| e.boxed())?
+                .into_iter()
+                .next()
+                .ok_or_else(|| UpdateCollectionError::NotFound(collection_id.to_string()))?;
             // if schema exists, update schema instead of configuration
             if let Some(mut existing_schema) = collection.schema {
                 existing_schema.update(&configuration);
@@ -1817,6 +1829,269 @@ mod tests {
             }
             _ => panic!("Expected HNSW configuration"),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn update_collection_succeeds_while_delete_transaction_is_open() {
+        let db = get_new_sqlite_db().await;
+        let sysdb = SqliteSysDb::new(db.clone(), "default".to_string(), "default".to_string());
+
+        let update_id = CollectionUuid::new();
+        let delete_id = CollectionUuid::new();
+
+        // Create collection A, which will be updated.
+        sysdb
+            .create_collection(
+                "default_tenant".to_string(),
+                "default_database".to_string(),
+                update_id,
+                "update_target".to_string(),
+                vec![],
+                Some(InternalCollectionConfiguration::default_hnsw()),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+
+        // Create collection B, which will be deleted.
+        sysdb
+            .create_collection(
+                "default_tenant".to_string(),
+                "default_database".to_string(),
+                delete_id,
+                "delete_target".to_string(),
+                vec![],
+                Some(InternalCollectionConfiguration::default_hnsw()),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+
+        // Start the DELETE transaction.
+        let mut delete_tx = db.get_conn().begin().await.unwrap();
+
+        // Execute deletion but keep the transaction open.
+        let was_found = sysdb
+            .delete_collection_with_conn(
+                &mut *delete_tx,
+                "default_tenant".to_string(),
+                "default_database".to_string(),
+                delete_id,
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        assert!(was_found);
+
+        // Ensure a second connection is available while DELETE holds the first.
+        let update_connection = db.get_conn().acquire().await.unwrap();
+        drop(update_connection);
+
+        // Prepare metadata update.
+        let mut metadata = HashMap::new();
+
+        metadata.insert(
+            "race_key".to_string(),
+            UpdateMetadataValue::Str("race_value".to_string()),
+        );
+
+        // Start the PUT-style update in a separate task.
+        let update_sysdb = sysdb.clone();
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+
+        let mut update_task = tokio::spawn(async move {
+            let _ = started_tx.send(());
+
+            update_sysdb
+                .update_collection(
+                    update_id,
+                    None,
+                    Some(CollectionMetadataUpdate::UpdateMetadata(metadata)),
+                    None,
+                    Some(InternalUpdateCollectionConfiguration {
+                        vector_index: Some(UpdateVectorIndexConfiguration::Hnsw(Some(
+                            UpdateHnswConfiguration {
+                                ef_search: Some(10),
+                                ..Default::default()
+                            },
+                        ))),
+                        embedding_function: None,
+                    }),
+                )
+                .await
+        });
+
+        // Wait until the update task has reached the update operation.
+        started_rx.await.unwrap();
+
+        // The update must still be pending because DELETE holds the write lock.
+        let update_still_waiting =
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut update_task)
+                .await
+                .is_err();
+
+        assert!(
+            update_still_waiting,
+            "update_collection completed while the DELETE transaction was open"
+        );
+
+        // Allow the DELETE transaction to finish.
+        delete_tx.commit().await.unwrap();
+
+        // The update should now complete successfully.
+        update_task.await.unwrap().unwrap();
+
+        // Collection B should have been deleted.
+        let deleted = sysdb
+            .get_collections(GetCollectionsOptions {
+                collection_id: Some(delete_id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert!(deleted.is_empty());
+
+        // Collection A should still exist with its updates.
+        let updated = sysdb
+            .get_collections(GetCollectionsOptions {
+                collection_id: Some(update_id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let collection = updated.first().unwrap();
+
+        assert_eq!(
+            collection.metadata.as_ref().unwrap().get("race_key"),
+            Some(&MetadataValue::Str("race_value".to_string()))
+        );
+
+        match &collection.config.vector_index {
+            VectorIndexConfiguration::Hnsw(hnsw) => {
+                assert_eq!(hnsw.ef_search, 10);
+            }
+            _ => panic!("Expected HNSW configuration"),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn update_collection_returns_not_found_when_deleted_while_waiting_for_write_lock() {
+        let db = get_new_sqlite_db().await;
+        let sysdb = SqliteSysDb::new(db.clone(), "default".to_string(), "default".to_string());
+
+        let collection_id = CollectionUuid::new();
+
+        // Create the collection that will be deleted.
+        sysdb
+            .create_collection(
+                "default_tenant".to_string(),
+                "default_database".to_string(),
+                collection_id,
+                "delete_target".to_string(),
+                vec![],
+                Some(InternalCollectionConfiguration::default_hnsw()),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+
+        // Begin a DELETE transaction but keep it uncommitted.
+        let mut delete_tx = db.get_conn().begin().await.unwrap();
+
+        let was_found = sysdb
+            .delete_collection_with_conn(
+                &mut *delete_tx,
+                "default_tenant".to_string(),
+                "default_database".to_string(),
+                collection_id,
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        assert!(was_found);
+
+        // Ensure another connection is available for the UPDATE.
+        let update_connection = db.get_conn().acquire().await.unwrap();
+        drop(update_connection);
+
+        // Start an UPDATE targeting the collection being deleted.
+        let update_sysdb = sysdb.clone();
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+
+        let mut update_task = tokio::spawn(async move {
+            let _ = started_tx.send(());
+
+            update_sysdb
+                .update_collection(
+                    collection_id,
+                    None,
+                    None,
+                    None,
+                    Some(InternalUpdateCollectionConfiguration {
+                        vector_index: Some(UpdateVectorIndexConfiguration::Hnsw(Some(
+                            UpdateHnswConfiguration {
+                                ef_search: Some(10),
+                                ..Default::default()
+                            },
+                        ))),
+                        embedding_function: None,
+                    }),
+                )
+                .await
+        });
+
+        // Wait until the UPDATE task starts.
+        started_rx.await.unwrap();
+
+        // The UPDATE must wait while DELETE holds the write lock.
+        let update_still_waiting =
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut update_task)
+                .await
+                .is_err();
+
+        assert!(
+            update_still_waiting,
+            "update_collection completed while DELETE still held the write lock"
+        );
+
+        // Commit DELETE and release the write lock.
+        delete_tx.commit().await.unwrap();
+
+        // UPDATE should now return NotFound instead of panicking.
+        match update_task.await.unwrap() {
+            Err(UpdateCollectionError::NotFound(id)) => {
+                assert_eq!(id, collection_id.to_string());
+            }
+            other => {
+                panic!("Expected UpdateCollectionError::NotFound, got: {other:?}");
+            }
+        }
+
+        // Verify that the collection was actually deleted.
+        let remaining = sysdb
+            .get_collections(GetCollectionsOptions {
+                collection_id: Some(collection_id),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert!(remaining.is_empty());
     }
 
     #[tokio::test]
