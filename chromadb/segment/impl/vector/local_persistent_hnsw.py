@@ -137,7 +137,6 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
         self._brute_force_index = None
         if not os.path.exists(self._get_storage_folder()):
             os.makedirs(self._get_storage_folder(), exist_ok=True)
-        self._validate_index_metadata_present()
         # Load persist data if it exists already, otherwise create it
         if self._index_exists():
             self._persist_data = PersistentData.load_from_file(
@@ -175,6 +174,11 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
             cur.execute(sql, params)
             result = cur.fetchone()
 
+            # A max_seq_id row is only written by _persist(), after the
+            # metadata pickle, so its presence proves the index was once
+            # durably persisted. Below the sync threshold there is no row
+            # yet and the log still holds every record for replay.
+            has_persisted_watermark = result is not None
             if result:
                 self._max_seq_id = result[0]
             elif self._index_exists():
@@ -195,6 +199,8 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
             else:
                 self._max_seq_id = self._consumer.min_seqid()
 
+        self._validate_index_metadata_present(has_persisted_watermark)
+
     @staticmethod
     @override
     def propagate_collection_metadata(metadata: Metadata) -> Optional[Metadata]:
@@ -206,17 +212,25 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
         """Check if the index exists via the metadata file"""
         return os.path.exists(self._get_metadata_file())
 
-    def _validate_index_metadata_present(self) -> None:
+    def _validate_index_metadata_present(
+        self, has_persisted_watermark: bool
+    ) -> None:
         """Fail loudly if a persisted index lost its metadata file.
 
         Without the ID map in index_metadata.pickle, starting from empty
         persist data would silently serve only log records replayed after
         the SQLite watermark, hiding every previously indexed vector from
         query results while count() still reports them. The Rust segment
-        already rejects this state; mirror that here. A brand-new segment
-        has no native index files either, so it is unaffected.
+        already rejects this state; mirror that here.
+
+        Native index files alone do not prove a durable index: below the
+        sync threshold the native files exist but no pickle was ever
+        written, and the log still holds every record, so reopening must
+        replay rather than fail. Only a max_seq_id watermark row -- which
+        _persist() writes after the pickle -- proves the metadata file
+        once existed and was lost.
         """
-        if self._index_exists():
+        if self._index_exists() or not has_persisted_watermark:
             return
         present = [
             name
