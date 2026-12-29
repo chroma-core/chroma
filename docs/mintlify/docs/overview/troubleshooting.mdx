@@ -50,6 +50,34 @@ We may change `None` to something else to more clearly communicate why they were
 
 ## Build error when running `pip install chromadb`
 
+### Windows on Arm
+
+If pip reports a missing `link.exe` linker or `Microsoft Visual C++ 14.0 or greater is required`, check which Python interpreter you're using:
+
+```powershell
+python -c "import sysconfig; print(sysconfig.get_platform())"
+```
+
+If this prints `win-arm64`, pip may try to compile Chroma or its dependencies from source. Chroma builds a Windows ARM64 wheel in CI but [doesn't publish it to PyPI](https://github.com/chroma-core/chroma/pull/7447) while [grpcio lacks a Windows ARM64 wheel](https://github.com/grpc/grpc/issues/39362).
+
+On Windows 11 on Arm, you can run x64 Python under emulation. In PowerShell, use [uv](https://docs.astral.sh/uv/getting-started/installation/) to create a separate x64 environment in your project directory:
+
+```powershell
+uv venv --python cpython-3.12-windows-x86_64-none .venv-x64
+.\.venv-x64\Scripts\python.exe -c "import sysconfig; print(sysconfig.get_platform())"
+```
+
+Once you see `win-amd64`, install Chroma from prebuilt wheels and verify the import:
+
+```powershell
+uv pip install --python .venv-x64\Scripts\python.exe --only-binary :all: chromadb
+.\.venv-x64\Scripts\python.exe -c "import chromadb; print(chromadb.__version__)"
+```
+
+Use `.venv-x64\Scripts\python.exe` to run your application. You can keep your existing ARM64 environment.
+
+### hnswlib build failures
+
 If you encounter an error like this during setup
 
 ```
