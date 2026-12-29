@@ -187,7 +187,7 @@ class AsyncCollection(CollectionCommon["AsyncServerAPI"]):
         )
 
         return self._transform_get_response(
-            response=get_results, include=get_request["include"]
+            response=get_results, include=include
         )
 
     async def peek(self, limit: int = 10) -> GetResult:
@@ -277,7 +277,7 @@ class AsyncCollection(CollectionCommon["AsyncServerAPI"]):
         )
 
         return self._transform_query_response(
-            response=query_results, include=query_request["include"]
+            response=query_results, include=include
         )
 
     async def modify(
