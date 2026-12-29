@@ -272,8 +272,8 @@ flowchart TD
     inf --> act["act(action): append Action to trajectory"]
     act --> hastools{"any ActionItem::Call?"}
     hastools -->|no| done
-    hastools -->|yes| call["for each Call (join_all):<br/>lookup in ToolSet by name<br/>before_tool_call -> call_json(params, None) -> after_tool_call"]
-    call --> build["assemble Observation;<br/>run after_act hooks"]
+    hastools -->|yes| toolcall["for each Call (join_all):<br/>lookup in ToolSet by name<br/>before_tool_call -> call_json(params, None) -> after_tool_call"]
+    toolcall --> build["assemble Observation;<br/>run after_act hooks"]
     build --> obs1["observe(obs): on_observe hooks then append"]
     obs1 --> done
 ```
