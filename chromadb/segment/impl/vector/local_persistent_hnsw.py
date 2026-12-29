@@ -94,6 +94,15 @@ class PersistentData:
 
 class PersistentLocalHnswSegment(LocalHnswSegment):
     METADATA_FILE: str = "index_metadata.pickle"
+    # Native HNSW files written alongside METADATA_FILE (mirrors the Rust
+    # segment's HNSW_INDEX_FILES). Their presence without the metadata file
+    # means a previously persisted index lost its ID map.
+    HNSW_INDEX_FILES = (
+        "header.bin",
+        "data_level0.bin",
+        "length.bin",
+        "link_lists.bin",
+    )
     # How many records to add to index at once, we do this because crossing the python/c++ boundary is expensive (for add())
     # When records are not added to the c++ index, they are buffered in memory and served
     # via brute force search.
@@ -165,6 +174,11 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
             cur.execute(sql, params)
             result = cur.fetchone()
 
+            # A max_seq_id row is only written by _persist(), after the
+            # metadata pickle, so its presence proves the index was once
+            # durably persisted. Below the sync threshold there is no row
+            # yet and the log still holds every record for replay.
+            has_persisted_watermark = result is not None
             if result:
                 self._max_seq_id = result[0]
             elif self._index_exists():
@@ -185,6 +199,8 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
             else:
                 self._max_seq_id = self._consumer.min_seqid()
 
+        self._validate_index_metadata_present(has_persisted_watermark)
+
     @staticmethod
     @override
     def propagate_collection_metadata(metadata: Metadata) -> Optional[Metadata]:
@@ -195,6 +211,41 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
     def _index_exists(self) -> bool:
         """Check if the index exists via the metadata file"""
         return os.path.exists(self._get_metadata_file())
+
+    def _validate_index_metadata_present(
+        self, has_persisted_watermark: bool
+    ) -> None:
+        """Fail loudly if a persisted index lost its metadata file.
+
+        Without the ID map in index_metadata.pickle, starting from empty
+        persist data would silently serve only log records replayed after
+        the SQLite watermark, hiding every previously indexed vector from
+        query results while count() still reports them. The Rust segment
+        already rejects this state; mirror that here.
+
+        Native index files alone do not prove a durable index: below the
+        sync threshold the native files exist but no pickle was ever
+        written, and the log still holds every record, so reopening must
+        replay rather than fail. Only a max_seq_id watermark row -- which
+        _persist() writes after the pickle -- proves the metadata file
+        once existed and was lost.
+        """
+        if self._index_exists() or not has_persisted_watermark:
+            return
+        present = [
+            name
+            for name in self.HNSW_INDEX_FILES
+            if os.path.exists(os.path.join(self._get_storage_folder(), name))
+        ]
+        if present:
+            raise RuntimeError(
+                "Persisted HNSW index in "
+                f"{self._get_storage_folder()} is missing "
+                f"{self.METADATA_FILE} but still contains {present}. "
+                "Refusing to start from an empty ID map, which would "
+                "silently omit previously indexed vectors from query "
+                "results. Restore the metadata file or rebuild the index."
+            )
 
     def _get_metadata_file(self) -> str:
         """Get the metadata file path"""
