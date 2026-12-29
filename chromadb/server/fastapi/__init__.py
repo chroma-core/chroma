@@ -1033,7 +1033,7 @@ class FastAPI(Server):
                 output_collection = body.get("output_collection")
                 params = body.get("params")
 
-                attached_fn = self._api.attach_function(
+                attached_fn, created = self._api.attach_function(
                     function_id=function_id,
                     name=name,
                     input_collection_id=_uuid(collection_id),
@@ -1050,7 +1050,8 @@ class FastAPI(Server):
                         "function_name": attached_fn.function_name,
                         "output_collection": attached_fn.output_collection,
                         "params": attached_fn.params,
-                    }
+                    },
+                    "created": created,
                 }
 
             raw_body = await request.body()
