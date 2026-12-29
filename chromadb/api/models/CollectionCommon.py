@@ -523,6 +523,7 @@ class CollectionCommon(Generic[ClientT]):
         # Remove URIs from the result if they weren't requested
         if "uris" not in include:
             response["uris"] = None
+            response["included"] = [i for i in response["included"] if i != "uris"]
 
         return response
 
@@ -544,6 +545,7 @@ class CollectionCommon(Generic[ClientT]):
         # Remove URIs from the result if they weren't requested
         if "uris" not in include:
             response["uris"] = None
+            response["included"] = [i for i in response["included"] if i != "uris"]
 
         return response
 
