@@ -136,7 +136,7 @@ class AsyncConditionalCollectionTransaction:
             )
         )
         return self._collection._transform_get_response(
-            response=get_results, include=get_request["include"]
+            response=get_results, include=include
         )
 
     async def add(
