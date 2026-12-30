@@ -1,5 +1,8 @@
-from chromadb.utils.rendezvous_hash import assign, murmur3hasher
 from math import sqrt
+
+import pytest
+
+from chromadb.utils.rendezvous_hash import assign, murmur3hasher
 
 
 def test_rendezvous_hash() -> None:
@@ -62,3 +65,21 @@ def test_multi_assign_even_distribution() -> None:
     for node in nodes:
         # 3k keys expected for each node (10000 keys / 10 nodes * 3 replication)
         assert abs(key_distribution[node] - expected) < tolerance
+
+
+def test_single_member_validates_key_and_replication() -> None:
+    with pytest.raises(ValueError, match="Cannot assign empty key"):
+        assign("", ["a"], murmur3hasher, 1)
+    assert assign("key", ["a"], murmur3hasher, 0) == []
+    assert assign("key", ["a"], murmur3hasher, 1) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("bad_replication", "exc_type"),
+    [(-1, ValueError), (True, TypeError), (False, TypeError)],
+)
+def test_invalid_replication_raises(
+    bad_replication: int, exc_type: type[Exception]
+) -> None:
+    with pytest.raises(exc_type):
+        assign("key", ["a", "b"], murmur3hasher, bad_replication)
