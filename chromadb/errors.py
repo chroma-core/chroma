@@ -219,6 +219,7 @@ class TransactionsNotSupportedError(ChromaError):
 
 error_types: Dict[str, Type[ChromaError]] = {
     "InvalidDimension": InvalidDimensionException,
+    "InvalidArgument": InvalidArgumentError,
     "InvalidArgumentError": InvalidArgumentError,
     "IDAlreadyExists": IDAlreadyExistsError,
     "DuplicateID": DuplicateIDError,

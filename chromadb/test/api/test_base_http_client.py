@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-import chromadb.errors as errors
+from chromadb import errors
 from chromadb.api.base_http_client import BaseHTTPClient
 
 
@@ -81,3 +81,15 @@ def test_raise_chroma_error_maps_transactions_not_supported() -> None:
         match="conditional transactions require the gRPC log implementation",
     ):
         BaseHTTPClient._raise_chroma_error(response)
+
+
+def test_raise_chroma_error_maps_invalid_argument_name() -> None:
+    assert (
+        errors.error_types[errors.InvalidArgumentError.name()]
+        is errors.InvalidArgumentError
+    )
+
+    for error_name in (errors.InvalidArgumentError.name(), "InvalidArgumentError"):
+        response = _error_response({"error": error_name, "message": "bad argument"})
+        with pytest.raises(errors.InvalidArgumentError, match="bad argument"):
+            BaseHTTPClient._raise_chroma_error(response)
