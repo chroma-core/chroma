@@ -2851,6 +2851,34 @@ def test_search_result_rows() -> None:
     print("All SearchResult.rows() tests passed!")
 
 
+@pytest.mark.parametrize("weight", [10**308, 10**309])
+def test_rrf_normalizes_integer_weights(weight: int) -> None:
+    from chromadb.execution.expression.operator import Rrf, Val
+
+    ranks = [Val(1), Val(2)]
+    large = Rrf(ranks, weights=[weight, weight], normalize=True)
+    expected = Rrf(ranks, weights=[0.5, 0.5])
+    assert large.to_dict() == expected.to_dict()
+
+
+def test_rrf_normalizes_large_finite_weights() -> None:
+    from chromadb.execution.expression.operator import Rrf, Val
+
+    ranks = [Val(1), Val(2)]
+    large = Rrf(ranks, weights=[1.5e308, 5e307], normalize=True)
+    expected = Rrf(ranks, weights=[0.75, 0.25])
+    assert large.to_dict() == expected.to_dict()
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf")])
+@pytest.mark.parametrize("normalize", [False, True])
+def test_rrf_rejects_nonfinite_weights(weight: float, normalize: bool) -> None:
+    from chromadb.execution.expression.operator import Rrf, Val
+
+    with pytest.raises(ValueError, match="finite"):
+        Rrf([Val(1)], weights=[weight], normalize=normalize).to_dict()
+
+
 def test_rrf_to_dict() -> None:
     """Test the Rrf (Reciprocal Rank Fusion) to_dict conversion."""
     # Note: In these tests, "sparse_embedding" is just an example metadata field name.
