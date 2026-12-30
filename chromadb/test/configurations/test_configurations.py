@@ -7,6 +7,7 @@ from chromadb.api.configuration import (
     StaticParameterError,
     ConfigurationParameter,
     HNSWConfiguration,
+    HNSWConfigurationInternal,
 )
 
 
@@ -108,3 +109,8 @@ def test_configuration_validation() -> None:
 def test_hnsw_validation() -> None:
     with pytest.raises(ValueError, match="must be less than or equal"):
         HNSWConfiguration(batch_size=500, sync_threshold=100)
+
+
+def test_from_json_missing_type() -> None:
+    with pytest.raises(ValueError, match="None"):
+        HNSWConfigurationInternal.from_json({"space": "l2"})
