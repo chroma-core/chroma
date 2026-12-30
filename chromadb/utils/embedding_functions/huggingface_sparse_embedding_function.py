@@ -5,6 +5,7 @@ from chromadb.api.types import (
 )
 from typing import Dict, Any, TypedDict, Optional
 import numpy as np
+import numpy.typing as npt
 from typing import cast, Literal
 from chromadb.utils.embedding_functions.config_validation import (
     validate_embedding_function_kwargs_are_safe,
@@ -13,6 +14,18 @@ from chromadb.utils.embedding_functions.schemas import validate_config_schema
 from chromadb.utils.sparse_embedding_utils import normalize_sparse_vector
 
 TaskType = Literal["document", "query"]
+
+
+def _to_dense_numpy(vec: Any) -> npt.NDArray[Any]:
+    if hasattr(vec, "to_dense"):
+        vec = vec.to_dense()
+    if hasattr(vec, "detach"):
+        vec = vec.detach()
+    if hasattr(vec, "cpu"):
+        vec = vec.cpu()
+    if hasattr(vec, "numpy"):
+        return cast(npt.NDArray[Any], vec.numpy())
+    return np.array(vec)
 
 
 class HuggingFaceSparseEmbeddingFunctionQueryConfig(TypedDict):
@@ -92,11 +105,7 @@ class HuggingFaceSparseEmbeddingFunction(SparseEmbeddingFunction[Documents]):
         sparse_vectors: SparseVectors = []
 
         for vec in embeddings:
-            # Convert sparse tensor to dense array if needed
-            if hasattr(vec, "to_dense"):
-                vec_dense = vec.to_dense().numpy()
-            else:
-                vec_dense = vec.numpy() if hasattr(vec, "numpy") else np.array(vec)
+            vec_dense = _to_dense_numpy(vec)
 
             nz = np.where(vec_dense != 0)[0]
             sparse_vectors.append(
@@ -130,11 +139,7 @@ class HuggingFaceSparseEmbeddingFunction(SparseEmbeddingFunction[Documents]):
             sparse_vectors: SparseVectors = []
 
             for vec in embeddings:
-                # Convert sparse tensor to dense array if needed
-                if hasattr(vec, "to_dense"):
-                    vec_dense = vec.to_dense().numpy()
-                else:
-                    vec_dense = vec.numpy() if hasattr(vec, "numpy") else np.array(vec)
+                vec_dense = _to_dense_numpy(vec)
 
                 nz = np.where(vec_dense != 0)[0]
                 sparse_vectors.append(
