@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
-import { validateMetadata } from "../src/utils";
+import { ChromaValueError } from "../src/errors";
+import { validateMetadata, validateWhereDocument } from "../src/utils";
 
 describe("validateMetadata", () => {
   test("accepts scalar values", () => {
@@ -86,5 +87,69 @@ describe("validateMetadata", () => {
         scores: [1, 2, 3],
       }),
     ).not.toThrow();
+  });
+});
+
+describe("validateWhereDocument", () => {
+  test("accepts valid document operators", () => {
+    expect(() => validateWhereDocument({ $contains: "hello" })).not.toThrow();
+    expect(() =>
+      validateWhereDocument({ $not_contains: "world" }),
+    ).not.toThrow();
+    expect(() => validateWhereDocument({ $matches: "hello" })).not.toThrow();
+    expect(() =>
+      validateWhereDocument({ $not_matches: "world" }),
+    ).not.toThrow();
+    expect(() => validateWhereDocument({ $regex: "^hello.*$" })).not.toThrow();
+    expect(() =>
+      validateWhereDocument({ $not_regex: "^world.*$" }),
+    ).not.toThrow();
+  });
+
+  test("accepts valid logical operators", () => {
+    expect(() =>
+      validateWhereDocument({
+        $and: [{ $contains: "hello" }, { $not_contains: "world" }],
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateWhereDocument({
+        $or: [{ $regex: "foo" }, { $not_regex: "bar" }],
+      }),
+    ).not.toThrow();
+  });
+
+  test("rejects null whereDocument with ChromaValueError", () => {
+    expect(() => validateWhereDocument(null as any)).toThrow(ChromaValueError);
+  });
+
+  test("rejects empty string operands for string operators", () => {
+    expect(() => validateWhereDocument({ $contains: "" })).toThrow(
+      ChromaValueError,
+    );
+    expect(() => validateWhereDocument({ $not_contains: "" })).toThrow(
+      ChromaValueError,
+    );
+    expect(() => validateWhereDocument({ $matches: "" })).toThrow(
+      ChromaValueError,
+    );
+    expect(() => validateWhereDocument({ $not_matches: "" })).toThrow(
+      ChromaValueError,
+    );
+    expect(() => validateWhereDocument({ $regex: "" })).toThrow(
+      ChromaValueError,
+    );
+    expect(() => validateWhereDocument({ $not_regex: "" })).toThrow(
+      ChromaValueError,
+    );
+  });
+
+  test("rejects non-string operands for string operators", () => {
+    expect(() => validateWhereDocument({ $contains: 123 as any })).toThrow(
+      ChromaValueError,
+    );
+    expect(() => validateWhereDocument({ $regex: null as any })).toThrow(
+      ChromaValueError,
+    );
   });
 });
