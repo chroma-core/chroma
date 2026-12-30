@@ -10,7 +10,7 @@ describe("MorphEmbeddingFunction", () => {
 
   const defaultParametersTest = "should initialize with default parameters";
   if (!process.env.MORPH_API_KEY) {
-    it.skip(defaultParametersTest, () => { });
+    it.skip(defaultParametersTest, () => {});
   } else {
     it(defaultParametersTest, () => {
       const embedder = new MorphEmbeddingFunction();
@@ -26,7 +26,7 @@ describe("MorphEmbeddingFunction", () => {
 
   const customParametersTest = "should initialize with custom parameters";
   if (!process.env.MORPH_API_KEY) {
-    it.skip(customParametersTest, () => { });
+    it.skip(customParametersTest, () => {});
   } else {
     it(customParametersTest, () => {
       const embedder = new MorphEmbeddingFunction({
@@ -67,9 +67,7 @@ describe("MorphEmbeddingFunction", () => {
         api_key_env_var: "CUSTOM_MORPH_API_KEY",
       });
 
-      expect(embedder.getConfig().api_key_env_var).toBe(
-        "CUSTOM_MORPH_API_KEY",
-      );
+      expect(embedder.getConfig().api_key_env_var).toBe("CUSTOM_MORPH_API_KEY");
     } finally {
       delete process.env.CUSTOM_MORPH_API_KEY;
     }
@@ -77,7 +75,7 @@ describe("MorphEmbeddingFunction", () => {
 
   const buildFromConfigTest = "should build from config";
   if (!process.env.MORPH_API_KEY) {
-    it.skip(buildFromConfigTest, () => { });
+    it.skip(buildFromConfigTest, () => {});
   } else {
     it(buildFromConfigTest, () => {
       const config = {
@@ -93,9 +91,85 @@ describe("MorphEmbeddingFunction", () => {
     });
   }
 
+  it("should initialize with camelCase args", () => {
+    const embedder = new MorphEmbeddingFunction({
+      apiKey: "test-api-key",
+      modelName: "custom-model",
+      apiBase: "https://custom-api.com/v1",
+      encodingFormat: "base64",
+      apiKeyEnvVar: "CUSTOM_MORPH_API_KEY",
+    });
+
+    expect(embedder.name).toBe("morph");
+    expect(embedder.getConfig()).toEqual({
+      model_name: "custom-model",
+      api_base: "https://custom-api.com/v1",
+      encoding_format: "base64",
+      api_key_env_var: "CUSTOM_MORPH_API_KEY",
+    });
+  });
+
+  it("should initialize with legacy snake_case args for backwards compatibility", () => {
+    const embedder = new MorphEmbeddingFunction({
+      api_key: "test-api-key",
+      model_name: "legacy-model",
+      api_base: "https://legacy-api.com/v1",
+      encoding_format: "base64",
+      api_key_env_var: "LEGACY_MORPH_API_KEY",
+    });
+
+    expect(embedder.getConfig()).toEqual({
+      model_name: "legacy-model",
+      api_base: "https://legacy-api.com/v1",
+      encoding_format: "base64",
+      api_key_env_var: "LEGACY_MORPH_API_KEY",
+    });
+  });
+
+  it("should prefer camelCase args when both camelCase and snake_case are provided", () => {
+    const embedder = new MorphEmbeddingFunction({
+      apiKey: "camel-key",
+      api_key: "snake-key",
+      modelName: "camel-model",
+      model_name: "snake-model",
+      apiBase: "https://camel-api.com/v1",
+      api_base: "https://snake-api.com/v1",
+      encodingFormat: "base64",
+      encoding_format: "float",
+      apiKeyEnvVar: "CAMEL_KEY_ENV",
+      api_key_env_var: "SNAKE_KEY_ENV",
+    });
+
+    expect(embedder.getConfig()).toEqual({
+      model_name: "camel-model",
+      api_base: "https://camel-api.com/v1",
+      encoding_format: "base64",
+      api_key_env_var: "CAMEL_KEY_ENV",
+    });
+  });
+
+  it("should round-trip through getConfig and buildFromConfig", () => {
+    process.env.ROUNDTRIP_MORPH_API_KEY = "test-api-key";
+    try {
+      const original = new MorphEmbeddingFunction({
+        modelName: "roundtrip-model",
+        apiBase: "https://roundtrip-api.com/v1",
+        encodingFormat: "base64",
+        apiKeyEnvVar: "ROUNDTRIP_MORPH_API_KEY",
+      });
+
+      const rebuilt = MorphEmbeddingFunction.buildFromConfig(
+        original.getConfig(),
+      );
+      expect(rebuilt.getConfig()).toEqual(original.getConfig());
+    } finally {
+      delete process.env.ROUNDTRIP_MORPH_API_KEY;
+    }
+  });
+
   const generateEmbeddingsTest = "should generate embeddings";
   if (!process.env.MORPH_API_KEY) {
-    it.skip(generateEmbeddingsTest, () => { });
+    it.skip(generateEmbeddingsTest, () => {});
   } else {
     it(generateEmbeddingsTest, async () => {
       const embedder = new MorphEmbeddingFunction();

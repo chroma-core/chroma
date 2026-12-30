@@ -13,48 +13,62 @@ export interface MorphConfig {
   api_key_env_var: string;
   model_name: string;
   api_base?: string;
-  encoding_format?: 'float' | 'base64';
+  encoding_format?: "float" | "base64";
 }
 
-export interface MorphEmbeddingFunctionConfig {
+export interface MorphArgs {
+  apiKey?: string;
+  modelName?: string;
+  apiBase?: string;
+  encodingFormat?: "float" | "base64";
+  apiKeyEnvVar?: string;
+  /** @deprecated Use `apiKey` instead. */
   api_key?: string;
+  /** @deprecated Use `modelName` instead. */
   model_name?: string;
+  /** @deprecated Use `apiBase` instead. */
   api_base?: string;
-  encoding_format?: 'float' | 'base64';
+  /** @deprecated Use `encodingFormat` instead. */
+  encoding_format?: "float" | "base64";
+  /** @deprecated Use `apiKeyEnvVar` instead. */
   api_key_env_var?: string;
 }
+
+export type MorphEmbeddingFunctionConfig = MorphArgs;
 
 export class MorphEmbeddingFunction implements EmbeddingFunction {
   public readonly name = NAME;
   private readonly apiKeyEnvVar: string;
   private readonly modelName: string;
-  private readonly encodingFormat: 'float' | 'base64';
+  private readonly encodingFormat: "float" | "base64";
   private readonly apiBase: string;
   private client: OpenAI;
 
-  constructor(config: MorphEmbeddingFunctionConfig = {}) {
-    const {
-      api_key,
-      model_name = 'morph-embedding-v2',
-      api_base = 'https://api.morphllm.com/v1',
-      encoding_format = 'float',
-      api_key_env_var = 'MORPH_API_KEY'
-    } = config;
+  constructor(args: MorphArgs = {}) {
+    const modelName = args.modelName ?? args.model_name ?? "morph-embedding-v2";
+    const apiBase =
+      args.apiBase ?? args.api_base ?? "https://api.morphllm.com/v1";
+    const encodingFormat =
+      args.encodingFormat ?? args.encoding_format ?? "float";
+    const apiKeyEnvVar =
+      args.apiKeyEnvVar ?? args.api_key_env_var ?? "MORPH_API_KEY";
 
-    // Get API key from config or environment
-    const apiKey = api_key || process.env[api_key_env_var];
+    // Get API key from args or environment
+    const apiKey = (args.apiKey ?? args.api_key) || process.env[apiKeyEnvVar];
     if (!apiKey) {
-      throw new Error(`API key not found. Please set ${api_key_env_var} environment variable or provide api_key in config.`);
+      throw new Error(
+        `API key not found. Please set ${apiKeyEnvVar} environment variable or provide apiKey in constructor args.`,
+      );
     }
 
-    this.modelName = model_name;
-    this.encodingFormat = encoding_format;
-    this.apiKeyEnvVar = api_key_env_var;
-    this.apiBase = api_base;
+    this.modelName = modelName;
+    this.encodingFormat = encodingFormat;
+    this.apiKeyEnvVar = apiKeyEnvVar;
+    this.apiBase = apiBase;
 
     this.client = new OpenAI({
       apiKey,
-      baseURL: api_base,
+      baseURL: apiBase,
     });
   }
 
@@ -65,7 +79,7 @@ export class MorphEmbeddingFunction implements EmbeddingFunction {
       encoding_format: this.encodingFormat,
     });
 
-    return response.data.map(item => item.embedding);
+    return response.data.map((item) => item.embedding);
   }
 
   public defaultSpace(): EmbeddingFunctionSpace {
@@ -78,10 +92,10 @@ export class MorphEmbeddingFunction implements EmbeddingFunction {
 
   public static buildFromConfig(config: MorphConfig): MorphEmbeddingFunction {
     return new MorphEmbeddingFunction({
-      model_name: config.model_name,
-      api_key_env_var: config.api_key_env_var,
-      api_base: config.api_base,
-      encoding_format: config.encoding_format,
+      modelName: config.model_name,
+      apiKeyEnvVar: config.api_key_env_var,
+      apiBase: config.api_base,
+      encodingFormat: config.encoding_format,
     });
   }
 
