@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Optional, List, Dict, Set, Any, Union, cast
 
 from chromadb.base_types import LiteralValue
@@ -1152,7 +1153,7 @@ class Rrf(Rank):
     Args:
         ranks: List of Rank expressions to fuse (must have at least one)
         k: Smoothing constant (default: 60, standard in literature)
-        weights: Optional weights for each ranking strategy. If not provided,
+        weights: Optional finite, non-negative weights for each strategy. If omitted,
                 all ranks are weighted equally (weight=1.0 each).
         normalize: If True, normalize weights to sum to 1.0 (default: False).
                   When False, weights are used as-is for relative importance.
@@ -1211,6 +1212,9 @@ class Rrf(Rank):
                 raise ValueError(
                     f"Number of weights ({len(self.weights)}) must match number of ranks ({len(self.ranks)})"
                 )
+            # Python integers are finite even outside the float range.
+            if any(not isinstance(w, int) and not isfinite(w) for w in self.weights):
+                raise ValueError("All weights must be finite")
             if any(w < 0.0 for w in self.weights):
                 raise ValueError("All weights must be non-negative")
 
@@ -1222,6 +1226,11 @@ class Rrf(Rank):
             weight_sum = sum(weights)
             if weight_sum == 0:
                 raise ValueError("Sum of weights must be positive when normalize=True")
+            if not isinstance(weight_sum, int) and not isfinite(weight_sum):
+                # Finite weights can overflow when summed. Preserve their ratios.
+                scale = max(weights)
+                weights = [w / scale for w in weights]
+                weight_sum = sum(weights)
             weights = [w / weight_sum for w in weights]
 
         # Zip weights with ranks and build terms: weight / (k + rank)
