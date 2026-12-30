@@ -43,9 +43,9 @@ export class Search {
 
   private clone(overrides: Partial<SearchParts>): Search {
     const next = Object.create(Search.prototype) as Search;
-    next._where = overrides.where ?? this._where;
-    next._rank = overrides.rank ?? this._rank;
-    next._groupBy = overrides.groupBy ?? this._groupBy;
+    next._where = "where" in overrides ? overrides.where : this._where;
+    next._rank = "rank" in overrides ? overrides.rank : this._rank;
+    next._groupBy = "groupBy" in overrides ? overrides.groupBy : this._groupBy;
     next._limit = overrides.limit ?? this._limit;
     next._select = overrides.select ?? this._select;
     return next;
