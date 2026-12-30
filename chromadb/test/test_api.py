@@ -4021,3 +4021,56 @@ class TestRoundTripConversion:
         # Reconstruct and compare group_by
         restored = Search(group_by=GroupBy.from_dict(search_dict["group_by"]))
         assert restored.to_dict()["group_by"] == search_dict["group_by"]
+
+
+def test_validate_where_rejects_heterogeneous_in_lists() -> None:
+    from chromadb.api.types import validate_where
+
+    for values in ([1, True], [True, 1], [None, None], [[1], [2]], [{"a": 1}]):
+        with pytest.raises(ValueError):
+            validate_where({"count": {"$in": values}})
+
+    validate_where({"count": {"$in": [1, 2]}})
+    validate_where({"flag": {"$in": [True, False]}})
+
+
+def test_validate_where_in_list_canonical_scalar_types() -> None:
+    from enum import Enum, IntEnum
+    from fractions import Fraction
+
+    try:
+        from enum import StrEnum
+    except ImportError:  # Python < 3.11
+
+        class StrEnum(str, Enum):  # type: ignore[no-redef]
+            pass
+
+    from chromadb.api.types import validate_where
+
+    class Color(StrEnum):
+        RED = "red"
+
+    class Level(IntEnum):
+        LOW = 1
+
+    # Subclasses classify by canonical scalar type, not exact type.
+    validate_where({"color": {"$in": [Color.RED, "blue"]}})
+    validate_where({"level": {"$in": [Level.LOW, 2]}})
+    validate_where({"score": {"$in": [np.float64(1.5), 2.5]}})
+    validate_where({"score": {"$nin": [np.float64(1.5), 2.5]}})
+    # bool is not int, and int is not float, despite subclass/Real overlap.
+    for values in ([True, 1], [1, 1.0], [Color.RED, 1], [np.float64(1.5), 2]):
+        with pytest.raises(ValueError):
+            validate_where({"x": {"$in": values}})
+
+    # Broader Integral/Real values are not JSON-serializable in where
+    # filters, so they are rejected even when homogeneous or mixed with
+    # the matching built-in type.
+    for values in (
+        [np.int64(1), 2],
+        [np.int64(1), np.int64(2)],
+        [np.float32(1.5), 2.5],
+        [Fraction(1, 2), 0.5],
+    ):
+        with pytest.raises(ValueError):
+            validate_where({"x": {"$in": values}})
