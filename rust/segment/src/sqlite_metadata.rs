@@ -543,43 +543,8 @@ impl IntoSqliteExpr for Where {
         match self {
             Where::Composite(expr) => expr.eval(),
             Where::Document(expr) => expr.eval(),
-            Where::Metadata(expr) => {
-                // Local chroma is mixing the usage of int and float
-                match &expr.comparison {
-                    MetadataComparison::Set(op, MetadataSetValue::Int(is)) => {
-                        let alt = MetadataExpression {
-                            key: expr.key.clone(),
-                            comparison: MetadataComparison::Set(
-                                op.clone(),
-                                MetadataSetValue::Float(
-                                    is.iter().cloned().map(|i| i as f64).collect(),
-                                ),
-                            ),
-                        };
-                        match op {
-                            SetOperator::In => expr.eval().or(alt.eval()),
-                            SetOperator::NotIn => expr.eval().and(alt.eval()),
-                        }
-                    }
-                    MetadataComparison::Set(op, MetadataSetValue::Float(fs)) => {
-                        let alt = MetadataExpression {
-                            key: expr.key.clone(),
-                            comparison: MetadataComparison::Set(
-                                op.clone(),
-                                MetadataSetValue::Int(
-                                    fs.iter().cloned().map(|f| f as i64).collect(),
-                                ),
-                            ),
-                        };
-                        match op {
-                            SetOperator::In => expr.eval().or(alt.eval()),
-                            SetOperator::NotIn => expr.eval().and(alt.eval()),
-                        }
-                    }
-                    // since the metadata expr eval handles the union in case of int and float, we can just pass through
-                    _ => expr.eval(),
-                }
-            }
+            // the metadata expr eval handles the union in case of int and float
+            Where::Metadata(expr) => expr.eval(),
         }
     }
 }
@@ -609,42 +574,62 @@ fn create_union_subquery_for_int_float_ops(
         .and_where(key_cond)
         .to_owned();
 
-    // if val is int or float, create two variables, i and f and based on which one convert it to the other type
-    let (i, f) = match val {
-        MetadataValue::Int(i) => (i, i as f64),
-        MetadataValue::Float(f) => (f as i64, f),
-        // if val is not int or float, return the subquery as is, no union necessary
-        _ => return subq1,
-    };
-
     let int_col = Expr::col((EmbeddingMetadata::Table, EmbeddingMetadata::IntValue));
     let float_col = Expr::col((EmbeddingMetadata::Table, EmbeddingMetadata::FloatValue));
 
-    match op {
-        PrimitiveOperator::Equal => {
-            subq1.and_where(int_col.eq(i));
-            subq2.and_where(float_col.eq(f));
-        }
-        PrimitiveOperator::NotEqual => {
-            subq1.and_where(int_col.eq(i));
-            subq2.and_where(float_col.eq(f));
-        }
-        PrimitiveOperator::GreaterThan => {
-            subq1.and_where(int_col.gt(i));
-            subq2.and_where(float_col.gt(f));
-        }
-        PrimitiveOperator::GreaterThanOrEqual => {
-            subq1.and_where(int_col.gte(i));
-            subq2.and_where(float_col.gte(f));
-        }
-        PrimitiveOperator::LessThan => {
-            subq1.and_where(int_col.lt(i));
-            subq2.and_where(float_col.lt(f));
-        }
-        PrimitiveOperator::LessThanOrEqual => {
-            subq1.and_where(int_col.lte(i));
-            subq2.and_where(float_col.lte(f));
-        }
+    // Bind the operand to each subquery in its own numeric type. SQLite applies
+    // numeric comparison between an INTEGER column and a REAL parameter, so
+    // comparing int_value against a fractional float like 1.4 correctly matches
+    // nothing instead of the truncated integer 1. Converting the operand first
+    // (f as i64, i as f64) silently truncated the float and could lose precision
+    // on an integer that does not fit a f64, leading to wrong results.
+    match val {
+        MetadataValue::Int(i) => match op {
+            PrimitiveOperator::Equal | PrimitiveOperator::NotEqual => {
+                subq1.and_where(int_col.eq(i));
+                subq2.and_where(float_col.eq(i));
+            }
+            PrimitiveOperator::GreaterThan => {
+                subq1.and_where(int_col.gt(i));
+                subq2.and_where(float_col.gt(i));
+            }
+            PrimitiveOperator::GreaterThanOrEqual => {
+                subq1.and_where(int_col.gte(i));
+                subq2.and_where(float_col.gte(i));
+            }
+            PrimitiveOperator::LessThan => {
+                subq1.and_where(int_col.lt(i));
+                subq2.and_where(float_col.lt(i));
+            }
+            PrimitiveOperator::LessThanOrEqual => {
+                subq1.and_where(int_col.lte(i));
+                subq2.and_where(float_col.lte(i));
+            }
+        },
+        MetadataValue::Float(f) => match op {
+            PrimitiveOperator::Equal | PrimitiveOperator::NotEqual => {
+                subq1.and_where(int_col.eq(f));
+                subq2.and_where(float_col.eq(f));
+            }
+            PrimitiveOperator::GreaterThan => {
+                subq1.and_where(int_col.gt(f));
+                subq2.and_where(float_col.gt(f));
+            }
+            PrimitiveOperator::GreaterThanOrEqual => {
+                subq1.and_where(int_col.gte(f));
+                subq2.and_where(float_col.gte(f));
+            }
+            PrimitiveOperator::LessThan => {
+                subq1.and_where(int_col.lt(f));
+                subq2.and_where(float_col.lt(f));
+            }
+            PrimitiveOperator::LessThanOrEqual => {
+                subq1.and_where(int_col.lte(f));
+                subq2.and_where(float_col.lte(f));
+            }
+        },
+        // if val is not int or float, return the subquery as is, no union necessary
+        _ => return subq1,
     }
 
     subq1.union(sea_query::UnionType::Distinct, subq2);
@@ -820,6 +805,8 @@ impl IntoSqliteExpr for MetadataExpression {
                 }
             }
             MetadataComparison::Set(op, vals) => {
+                // Local chroma mixes int and float, so a list of numbers is looked up in both
+                // columns. Its values keep their own type, as in the operators above.
                 let (col, svals) = match vals {
                     MetadataSetValue::Bool(bs) => (
                         EmbeddingMetadata::BoolValue,
@@ -838,13 +825,23 @@ impl IntoSqliteExpr for MetadataExpression {
                         ss.iter().cloned().map(Expr::val).collect::<Vec<_>>(),
                     ),
                 };
-                let scol = Expr::col((EmbeddingMetadata::Table, col));
-                let subq = Query::select()
-                    .column(EmbeddingMetadata::Id)
-                    .from(EmbeddingMetadata::Table)
-                    .and_where(key_cond.clone())
-                    .and_where(scol.is_in(svals))
-                    .to_owned();
+                let create_subq = |col| {
+                    Query::select()
+                        .column(EmbeddingMetadata::Id)
+                        .from(EmbeddingMetadata::Table)
+                        .and_where(key_cond.clone())
+                        .and_where(Expr::col((EmbeddingMetadata::Table, col)).is_in(svals.clone()))
+                        .to_owned()
+                };
+                let other_col = match vals {
+                    MetadataSetValue::Int(_) => Some(EmbeddingMetadata::FloatValue),
+                    MetadataSetValue::Float(_) => Some(EmbeddingMetadata::IntValue),
+                    _ => None,
+                };
+                let mut subq = create_subq(col);
+                if let Some(other_col) = other_col {
+                    subq.union(sea_query::UnionType::Distinct, create_subq(other_col));
+                }
 
                 match op {
                     SetOperator::In => {
@@ -1163,8 +1160,8 @@ mod tests {
         plan::{Count, Get, ReadLevel},
         strategies::{any_collection_data_and_where_filter, TestCollectionData},
         Chunk, CollectionAndSegments, ContainsOperator, DocumentOperator, LogRecord,
-        MetadataComparison, MetadataExpression, MetadataValue, Operation, OperationRecord,
-        PrimitiveOperator, UpdateMetadataValue, Where,
+        MetadataComparison, MetadataExpression, MetadataSetValue, MetadataValue, Operation,
+        OperationRecord, PrimitiveOperator, SetOperator, UpdateMetadataValue, Where,
     };
     use proptest::prelude::*;
     use std::collections::HashMap;
@@ -3186,5 +3183,202 @@ mod tests {
         let plan = make_get_plan(&cas, Some(contains_arr));
         let result = reader.get(plan).await.expect("get");
         assert_eq!(result.result.records.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_float_filter_does_not_truncate_against_int_metadata() {
+        // Four records whose "n" metadata is 0, 1, 2 (Int) and 1.4 (Float).
+        // A fractional float operand used to be truncated to i64 before being
+        // compared against int_value, so $eq: 1.4 wrongly matched the integer 1
+        // and the range operators returned integers on the wrong side of the
+        // float operand. See issue #8082.
+        fn log(offset: i64, id: &str, value: UpdateMetadataValue) -> LogRecord {
+            let mut meta = HashMap::new();
+            meta.insert("n".to_string(), value);
+            LogRecord {
+                log_offset: offset,
+                record: OperationRecord {
+                    id: id.to_string(),
+                    metadata: Some(meta),
+                    document: None,
+                    operation: Operation::Add,
+                    embedding: None,
+                    encoding: None,
+                },
+            }
+        }
+        let logs = vec![
+            log(0, "i0", UpdateMetadataValue::Int(0)),
+            log(1, "i1", UpdateMetadataValue::Int(1)),
+            log(2, "i2", UpdateMetadataValue::Int(2)),
+            log(3, "f14", UpdateMetadataValue::Float(1.4)),
+        ];
+        let (reader, cas) = setup_with_logs(logs).await;
+
+        async fn ids_for(
+            reader: &SqliteMetadataReader,
+            cas: &CollectionAndSegments,
+            op: PrimitiveOperator,
+            val: MetadataValue,
+        ) -> Vec<String> {
+            let where_clause = Where::Metadata(MetadataExpression {
+                key: "n".to_string(),
+                comparison: MetadataComparison::Primitive(op, val),
+            });
+            let plan = make_get_plan(cas, Some(where_clause));
+            let result = reader.get(plan).await.expect("get");
+            let mut ids: Vec<String> = result.result.records.iter().map(|r| r.id.clone()).collect();
+            ids.sort();
+            ids
+        }
+
+        // $eq: 1.4 must only match the record with the exact float 1.4.
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::Equal,
+                MetadataValue::Float(1.4)
+            )
+            .await,
+            vec!["f14".to_string()],
+        );
+        // $ne: 1.4 must match every record whose stored value is not 1.4.
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::NotEqual,
+                MetadataValue::Float(1.4)
+            )
+            .await,
+            vec!["i0".to_string(), "i1".to_string(), "i2".to_string()],
+        );
+        // Integer 1 is less than 1.4, so it must not appear in $gt or $gte.
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::GreaterThan,
+                MetadataValue::Float(1.4)
+            )
+            .await,
+            vec!["i2".to_string()],
+        );
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::GreaterThanOrEqual,
+                MetadataValue::Float(1.4)
+            )
+            .await,
+            vec!["f14".to_string(), "i2".to_string()],
+        );
+        // Integer 2 is greater than 1.4, so it must not appear in $lt or $lte.
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::LessThan,
+                MetadataValue::Float(1.4)
+            )
+            .await,
+            vec!["i0".to_string(), "i1".to_string()],
+        );
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::LessThanOrEqual,
+                MetadataValue::Float(1.4)
+            )
+            .await,
+            vec!["f14".to_string(), "i0".to_string(), "i1".to_string()],
+        );
+
+        // A whole-number float operand must still cross the int/float boundary
+        // and match the corresponding integer.
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::Equal,
+                MetadataValue::Float(1.0)
+            )
+            .await,
+            vec!["i1".to_string()],
+        );
+        // And an integer operand must still match a float metadata whose value
+        // equals it exactly.
+        assert_eq!(
+            ids_for(
+                &reader,
+                &cas,
+                PrimitiveOperator::GreaterThanOrEqual,
+                MetadataValue::Int(1)
+            )
+            .await,
+            vec!["f14".to_string(), "i1".to_string(), "i2".to_string()],
+        );
+    }
+
+    #[tokio::test]
+    async fn test_float_set_filter_does_not_truncate_against_int_metadata() {
+        // Same as above for $in and $nin: a 1.4 in the list must not stand for
+        // the integer 1, and whole numbers still match across int and float.
+        let logs = [
+            ("i0", UpdateMetadataValue::Int(0)),
+            ("i1", UpdateMetadataValue::Int(1)),
+            ("i2", UpdateMetadataValue::Int(2)),
+            ("f14", UpdateMetadataValue::Float(1.4)),
+            ("f20", UpdateMetadataValue::Float(2.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(offset, (id, value))| LogRecord {
+            log_offset: offset as i64,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata: Some(HashMap::from([("n".to_string(), value)])),
+                document: None,
+                operation: Operation::Add,
+                embedding: None,
+                encoding: None,
+            },
+        })
+        .collect();
+        let (reader, cas) = setup_with_logs(logs).await;
+
+        for (vals, matching, other) in [
+            (
+                MetadataSetValue::Float(vec![1.4]),
+                vec!["f14"],
+                vec!["f20", "i0", "i1", "i2"],
+            ),
+            (
+                MetadataSetValue::Float(vec![1.4, 2.0]),
+                vec!["f14", "f20", "i2"],
+                vec!["i0", "i1"],
+            ),
+            (
+                MetadataSetValue::Int(vec![1, 2]),
+                vec!["f20", "i1", "i2"],
+                vec!["f14", "i0"],
+            ),
+        ] {
+            for (op, expected) in [(SetOperator::In, matching), (SetOperator::NotIn, other)] {
+                let where_clause = Where::Metadata(MetadataExpression {
+                    key: "n".to_string(),
+                    comparison: MetadataComparison::Set(op.clone(), vals.clone()),
+                });
+                let plan = make_get_plan(&cas, Some(where_clause));
+                let result = reader.get(plan).await.expect("get");
+                let mut ids: Vec<String> =
+                    result.result.records.iter().map(|r| r.id.clone()).collect();
+                ids.sort();
+                assert_eq!(ids, expected, "{op:?} {vals:?}");
+            }
+        }
     }
 }
