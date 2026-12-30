@@ -152,9 +152,7 @@ class AttachedFunction:
         """Return hash of the AttachedFunction."""
         # Normalize params using the same logic as __eq__
         normalized_params = self._normalize_params(self._params)
-        params_tuple = (
-            tuple(sorted(normalized_params.items())) if normalized_params else ()
-        )
+        params_key = json.dumps(normalized_params, sort_keys=True)
 
         return hash(
             (
@@ -163,7 +161,7 @@ class AttachedFunction:
                 self._function_name,
                 self._input_collection_id,
                 self._output_collection,
-                params_tuple,
+                params_key,
                 self._tenant,
                 self._database,
             )
