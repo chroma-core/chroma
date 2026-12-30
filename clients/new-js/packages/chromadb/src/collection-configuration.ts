@@ -89,67 +89,55 @@ export const processCreateCollectionConfig = async ({
     embeddingFunctionConfiguration = await getDefaultEFConfig();
   }
 
+  const {
+    embeddingFunction: _configEmbeddingFunction,
+    hnsw: inputHnsw,
+    spann: inputSpann,
+    ...restConfiguration
+  } = configuration || {};
+
+  let hnsw = inputHnsw ? { ...inputHnsw } : inputHnsw;
+  let spann = inputSpann ? { ...inputSpann } : inputSpann;
+
   const overallEf = embeddingFunction || configuration?.embeddingFunction;
 
   if (overallEf && overallEf.defaultSpace && overallEf.supportedSpaces) {
-    if (
-      configuration?.hnsw === undefined &&
-      configuration?.spann === undefined
-    ) {
+    if (hnsw === undefined && spann === undefined) {
       if (metadata === undefined || metadata?.["hnsw:space"] === undefined) {
-        if (!configuration) configuration = {};
-        configuration.hnsw = { space: overallEf.defaultSpace() };
+        hnsw = { space: overallEf.defaultSpace() };
       }
     }
 
-    if (
-      configuration?.hnsw &&
-      !configuration.hnsw.space &&
-      overallEf.defaultSpace
-    ) {
-      configuration.hnsw.space = overallEf.defaultSpace();
+    if (hnsw && !hnsw.space && overallEf.defaultSpace) {
+      hnsw.space = overallEf.defaultSpace();
     }
 
-    if (
-      configuration?.spann &&
-      !configuration.spann.space &&
-      overallEf.defaultSpace
-    ) {
-      configuration.spann.space = overallEf.defaultSpace();
+    if (spann && !spann.space && overallEf.defaultSpace) {
+      spann.space = overallEf.defaultSpace();
     }
 
     if (overallEf.supportedSpaces) {
       const supportedSpaces = overallEf.supportedSpaces();
 
-      if (
-        configuration?.hnsw?.space &&
-        !supportedSpaces.includes(configuration.hnsw.space)
-      ) {
+      if (hnsw?.space && !supportedSpaces.includes(hnsw.space)) {
         console.warn(
-          `Space '${
-            configuration.hnsw.space
-          }' is not supported by embedding function '${
+          `Space '${hnsw.space}' is not supported by embedding function '${
+            overallEf.name || "unknown"
+          }'. ` + `Supported spaces: ${supportedSpaces.join(", ")}`,
+        );
+      }
+
+      if (spann?.space && !supportedSpaces.includes(spann.space)) {
+        console.warn(
+          `Space '${spann.space}' is not supported by embedding function '${
             overallEf.name || "unknown"
           }'. ` + `Supported spaces: ${supportedSpaces.join(", ")}`,
         );
       }
 
       if (
-        configuration?.spann?.space &&
-        !supportedSpaces.includes(configuration.spann.space)
-      ) {
-        console.warn(
-          `Space '${
-            configuration.spann.space
-          }' is not supported by embedding function '${
-            overallEf.name || "unknown"
-          }'. ` + `Supported spaces: ${supportedSpaces.join(", ")}`,
-        );
-      }
-
-      if (
-        !configuration?.hnsw &&
-        !configuration?.spann &&
+        !hnsw &&
+        !spann &&
         metadata &&
         typeof metadata["hnsw:space"] === "string" &&
         !supportedSpaces.includes(
@@ -167,10 +155,18 @@ export const processCreateCollectionConfig = async ({
     }
   }
 
-  return {
-    ...(configuration || {}),
+  const result: Record<string, unknown> = {
+    ...restConfiguration,
     embedding_function: embeddingFunctionConfiguration,
-  } as CollectionConfiguration;
+  };
+  if (hnsw !== undefined) {
+    result.hnsw = hnsw;
+  }
+  if (spann !== undefined) {
+    result.spann = spann;
+  }
+
+  return result as CollectionConfiguration;
 };
 
 /**
