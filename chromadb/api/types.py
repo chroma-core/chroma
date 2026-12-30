@@ -56,6 +56,7 @@ import struct
 import math
 import re
 from enum import Enum
+from numbers import Integral, Real
 
 # Re-export types from chromadb.types
 __all__ = [
@@ -1053,13 +1054,13 @@ def _validate_metadata_list_value(key: str, value: list) -> None:
         raise ValueError(
             f"Expected metadata list value for key '{key}' to be non-empty"
         )
-    first_type = type(value[0])
-    # Normalize: bool must be checked before int since isinstance(True, int) is True
-    if isinstance(value[0], bool):
-        first_type = bool
+    first_type = _canonical_scalar_type(value[0])
+    # _canonical_scalar_type checks bool before int and classifies
+    # subclasses (StrEnum/IntEnum/numpy scalars) by canonical type.
+        # (bool is handled first inside the helper)
     for item in value:
-        item_type = bool if isinstance(item, bool) else type(item)
-        if item_type is not first_type or item_type not in (str, int, float, bool):
+        item_type = _canonical_scalar_type(item)
+        if item_type is None or item_type is not first_type:
             raise ValueError(
                 f"Expected metadata list value for key '{key}' to contain only str, int, float, or bool "
                 f"and all elements must be the same type, got {value}"
@@ -1183,6 +1184,21 @@ def validate_metadatas(metadatas: Metadatas) -> Metadatas:
     return metadatas
 
 
+def _canonical_scalar_type(value: Any) -> Optional[type]:
+    # bool first (bool is an int subclass); StrEnum/IntEnum and numpy
+    # scalars (np.float64 is a float subclass; other numpy numbers are
+    # Integral/Real) classify by canonical type, not exact type identity.
+    if isinstance(value, bool):
+        return bool
+    if isinstance(value, str):
+        return str
+    if isinstance(value, Integral):
+        return int
+    if isinstance(value, Real):
+        return float
+    return None
+
+
 def validate_where(where: Where) -> None:
     """
     Validates where to ensure it is a dictionary of strings to strings, ints, floats or operator expressions,
@@ -1277,8 +1293,12 @@ def validate_where(where: Where) -> None:
                     )
                 if isinstance(operand, list) and (
                     len(operand) == 0
-                    or type(operand[0]) not in (str, int, float, bool)
-                    or not all(type(x) is type(operand[0]) for x in operand)
+                    or _canonical_scalar_type(operand[0]) is None
+                    or not all(
+                    _canonical_scalar_type(x)
+                    is _canonical_scalar_type(operand[0])
+                    for x in operand
+                )
                 ):
                     raise ValueError(
                         f"Expected where operand value to be a non-empty list, and all values to be of the same type "
