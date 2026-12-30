@@ -647,7 +647,7 @@ export const validateWhere = (where: Where) => {
  * @throws ChromaValueError if the clause is malformed
  */
 export const validateWhereDocument = (whereDocument: WhereDocument) => {
-  if (typeof whereDocument !== "object") {
+  if (typeof whereDocument !== "object" || whereDocument === null) {
     throw new ChromaValueError(
       "Expected 'whereDocument' to be a non-empty object",
     );
@@ -694,11 +694,13 @@ export const validateWhereDocument = (whereDocument: WhereDocument) => {
   }
 
   if (
-    (operand === "$contains" ||
-      operand === "$not_contains" ||
-      operand === "$regex" ||
-      operand === "$not_regex") &&
-    (typeof (operator as any) !== "string" || operator.length === 0)
+    (operator === "$contains" ||
+      operator === "$not_contains" ||
+      operator === "$matches" ||
+      operator === "$not_matches" ||
+      operator === "$regex" ||
+      operator === "$not_regex") &&
+    (typeof operand !== "string" || operand.length === 0)
   ) {
     throw new ChromaValueError(
       `Expected operand for ${operator} to be a non empty string, but got ${operand}`,
