@@ -821,4 +821,70 @@ describe("search expression DSL", () => {
     const rrfKeys = rrfLeaves.map((leaf) => leaf.key).sort();
     expect(rrfKeys).toEqual(["sparse_a", "sparse_b"]);
   });
+
+  test("where(undefined) and where() clear whereClause without mutating original or other clauses", () => {
+    const base = new Search()
+      .where(K("status").eq("active"))
+      .rank(Knn({ query: [0.1, 0.2], limit: 5 }))
+      .groupBy({
+        keys: ["category"],
+        aggregate: { $min_k: { keys: ["#score"], k: 1 } },
+      });
+
+    const clearedExplicit = base.where(undefined);
+    expect(clearedExplicit.whereClause).toBeUndefined();
+    expect(clearedExplicit.rankExpression).toBe(base.rankExpression);
+    expect(clearedExplicit.groupByConfig).toBe(base.groupByConfig);
+    expect(clearedExplicit.toPayload().filter).toBeUndefined();
+    expect(base.whereClause).toBeDefined();
+
+    const clearedImplicit = base.where();
+    expect(clearedImplicit.whereClause).toBeUndefined();
+    expect(clearedImplicit.rankExpression).toBe(base.rankExpression);
+    expect(clearedImplicit.groupByConfig).toBe(base.groupByConfig);
+  });
+
+  test("rank(undefined) and rank() clear rankExpression without mutating original or other clauses", () => {
+    const base = new Search()
+      .where(K("status").eq("active"))
+      .rank(Knn({ query: [0.1, 0.2], limit: 5 }))
+      .groupBy({
+        keys: ["category"],
+        aggregate: { $min_k: { keys: ["#score"], k: 1 } },
+      });
+
+    const clearedExplicit = base.rank(undefined);
+    expect(clearedExplicit.rankExpression).toBeUndefined();
+    expect(clearedExplicit.whereClause).toBe(base.whereClause);
+    expect(clearedExplicit.groupByConfig).toBe(base.groupByConfig);
+    expect(clearedExplicit.toPayload().rank).toBeUndefined();
+    expect(base.rankExpression).toBeDefined();
+
+    const clearedImplicit = base.rank();
+    expect(clearedImplicit.rankExpression).toBeUndefined();
+    expect(clearedImplicit.whereClause).toBe(base.whereClause);
+    expect(clearedImplicit.groupByConfig).toBe(base.groupByConfig);
+  });
+
+  test("groupBy(undefined) and groupBy() clear groupByConfig without mutating original or other clauses", () => {
+    const base = new Search()
+      .where(K("status").eq("active"))
+      .rank(Knn({ query: [0.1, 0.2], limit: 5 }))
+      .groupBy({
+        keys: ["category"],
+        aggregate: { $min_k: { keys: ["#score"], k: 1 } },
+      });
+
+    const clearedExplicit = base.groupBy(undefined);
+    expect(clearedExplicit.groupByConfig).toBeUndefined();
+    expect(clearedExplicit.whereClause).toBe(base.whereClause);
+    expect(clearedExplicit.rankExpression).toBe(base.rankExpression);
+    expect(clearedExplicit.toPayload().group_by).toBeUndefined();
+    expect(base.groupByConfig).toBeDefined();
+
+    const clearedImplicit = base.groupBy();
+    expect(clearedImplicit.groupByConfig).toBeUndefined();
+    expect(clearedImplicit.whereClause).toBe(base.whereClause);
+    expect(clearedImplicit.rankExpression).toBe(base.rankExpression);
+  });
 });
