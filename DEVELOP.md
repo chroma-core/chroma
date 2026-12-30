@@ -58,6 +58,34 @@ The project's source and wheel distributions will be placed in the `dist` direct
 
 If you have `tilt up` running, saving changes to your files will automatically rebuild new binaries with your changes and deploy to the local cluster `tilt` has running.
 
+### Native Windows ARM64 builds
+
+For a native build, use ARM64 Python in a virtual environment, Rust with the
+`aarch64-pc-windows-msvc` host toolchain, and Visual Studio with the ARM64
+C++ build tools, Windows SDK and C++ Clang component. Ensure the Protocol
+Buffers compiler (`protoc`) is on your shell's search path. Chroma's
+[Rust setup](.github/actions/rust/action.yaml) uses version 35.0.
+
+If `ring` cannot find `clang` even though Visual Studio is installed, the
+compiler may be outside your shell's search path. The following PowerShell
+commands mirror the [Windows ARM64 wheel build](.github/workflows/_build_release_pypi.yml).
+They also define the architecture macro needed by Windows SDK headers when
+compiling `simsimd`. The environment changes last only for this shell.
+
+```powershell
+protoc --version
+$clang = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\ARM64\bin\clang.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$clang) { throw 'Install the Visual Studio C++ Clang component for ARM64.' }
+$env:Path = "$($clang.DirectoryName);$env:Path"
+$env:CFLAGS_aarch64_pc_windows_msvc = "$env:CFLAGS_aarch64_pc_windows_msvc -D_ARM64_=1".Trim()
+clang --version
+python -m pip wheel --no-deps --wheel-dir dist .
+```
+
+Check that Clang reports an ARM64 Windows target and that the wheel ends in
+`win_arm64.whl`. This builds Chroma alone. Installing its Python dependencies
+can still require additional native builds, including `grpcio`.
+
 ## IDE Recommendations
 
 If you are developing with VSCode or its derivatives (Windsurf/Cursor etc), make sure to install the `rust-analyzer` extension. It helps with auto-formatting, Intellisense and code navigation.
