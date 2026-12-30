@@ -168,20 +168,28 @@ class PersistentLocalHnswSegment(LocalHnswSegment):
             if result:
                 self._max_seq_id = result[0]
             elif self._index_exists():
-                # Migrate the max_seq_id from the legacy field in the pickled file to the SQLite database
+                legacy_seq_id = getattr(self._persist_data, "max_seq_id", None)
+                if legacy_seq_id is None:
+                    raise RuntimeError(
+                        f"Cannot resume HNSW segment {self._id}: max_seq_id is "
+                        f"missing from both SQLite and {self.METADATA_FILE}. "
+                        "The first sync may have been interrupted."
+                    )
+
+                # Migrate the legacy watermark to SQLite.
                 q = (
                     self._db.querybuilder()
                     .into(Table("max_seq_id"))
                     .columns("segment_id", "seq_id")
                     .insert(
                         ParameterValue(self._db.uuid_to_db(self._id)),
-                        ParameterValue(self._persist_data.max_seq_id),
+                        ParameterValue(legacy_seq_id),
                     )
                 )
                 sql, params = get_sql(q)
                 cur.execute(sql, params)
 
-                self._max_seq_id = self._persist_data.max_seq_id
+                self._max_seq_id = legacy_seq_id
             else:
                 self._max_seq_id = self._consumer.min_seqid()
 
