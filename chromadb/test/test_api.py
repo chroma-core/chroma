@@ -4036,6 +4036,7 @@ def test_validate_where_rejects_heterogeneous_in_lists() -> None:
 
 def test_validate_where_in_list_canonical_scalar_types() -> None:
     from enum import Enum, IntEnum
+    from fractions import Fraction
 
     try:
         from enum import StrEnum
@@ -4059,5 +4060,17 @@ def test_validate_where_in_list_canonical_scalar_types() -> None:
     validate_where({"score": {"$nin": [np.float64(1.5), 2.5]}})
     # bool is not int, and int is not float, despite subclass/Real overlap.
     for values in ([True, 1], [1, 1.0], [Color.RED, 1], [np.float64(1.5), 2]):
+        with pytest.raises(ValueError):
+            validate_where({"x": {"$in": values}})
+
+    # Broader Integral/Real values are not JSON-serializable in where
+    # filters, so they are rejected even when homogeneous or mixed with
+    # the matching built-in type.
+    for values in (
+        [np.int64(1), 2],
+        [np.int64(1), np.int64(2)],
+        [np.float32(1.5), 2.5],
+        [Fraction(1, 2), 0.5],
+    ):
         with pytest.raises(ValueError):
             validate_where({"x": {"$in": values}})
