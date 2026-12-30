@@ -1184,17 +1184,17 @@ def validate_metadatas(metadatas: Metadatas) -> Metadatas:
     return metadatas
 
 
-def _canonical_scalar_type(value: Any) -> Optional[type]:
+def _canonical_scalar_type(value: Any, strict: bool = False) -> Optional[type]:
     # bool first (bool is an int subclass); StrEnum/IntEnum and numpy
     # scalars (np.float64 is a float subclass; other numpy numbers are
-    # Integral/Real) classify by canonical type, not exact type identity.
+    # Integral/Real) classify canonically unless strict (where filters).
     if isinstance(value, bool):
         return bool
     if isinstance(value, str):
         return str
-    if isinstance(value, Integral):
+    if isinstance(value, int if strict else Integral):
         return int
-    if isinstance(value, Real):
+    if isinstance(value, float if strict else Real):
         return float
     return None
 
@@ -1293,10 +1293,10 @@ def validate_where(where: Where) -> None:
                     )
                 if isinstance(operand, list) and (
                     len(operand) == 0
-                    or _canonical_scalar_type(operand[0]) is None
+                    or _canonical_scalar_type(operand[0], True) is None
                     or not all(
-                    _canonical_scalar_type(x)
-                    is _canonical_scalar_type(operand[0])
+                    _canonical_scalar_type(x, True)
+                    is _canonical_scalar_type(operand[0], True)
                     for x in operand
                 )
                 ):
