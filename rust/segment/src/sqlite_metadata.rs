@@ -543,43 +543,8 @@ impl IntoSqliteExpr for Where {
         match self {
             Where::Composite(expr) => expr.eval(),
             Where::Document(expr) => expr.eval(),
-            Where::Metadata(expr) => {
-                // Local chroma is mixing the usage of int and float
-                match &expr.comparison {
-                    MetadataComparison::Set(op, MetadataSetValue::Int(is)) => {
-                        let alt = MetadataExpression {
-                            key: expr.key.clone(),
-                            comparison: MetadataComparison::Set(
-                                op.clone(),
-                                MetadataSetValue::Float(
-                                    is.iter().cloned().map(|i| i as f64).collect(),
-                                ),
-                            ),
-                        };
-                        match op {
-                            SetOperator::In => expr.eval().or(alt.eval()),
-                            SetOperator::NotIn => expr.eval().and(alt.eval()),
-                        }
-                    }
-                    MetadataComparison::Set(op, MetadataSetValue::Float(fs)) => {
-                        let alt = MetadataExpression {
-                            key: expr.key.clone(),
-                            comparison: MetadataComparison::Set(
-                                op.clone(),
-                                MetadataSetValue::Int(
-                                    fs.iter().cloned().map(|f| f as i64).collect(),
-                                ),
-                            ),
-                        };
-                        match op {
-                            SetOperator::In => expr.eval().or(alt.eval()),
-                            SetOperator::NotIn => expr.eval().and(alt.eval()),
-                        }
-                    }
-                    // since the metadata expr eval handles the union in case of int and float, we can just pass through
-                    _ => expr.eval(),
-                }
-            }
+            // the metadata expr eval handles the union in case of int and float
+            Where::Metadata(expr) => expr.eval(),
         }
     }
 }
@@ -840,6 +805,8 @@ impl IntoSqliteExpr for MetadataExpression {
                 }
             }
             MetadataComparison::Set(op, vals) => {
+                // Local chroma mixes int and float, so a list of numbers is looked up in both
+                // columns. Its values keep their own type, as in the operators above.
                 let (col, svals) = match vals {
                     MetadataSetValue::Bool(bs) => (
                         EmbeddingMetadata::BoolValue,
@@ -858,13 +825,23 @@ impl IntoSqliteExpr for MetadataExpression {
                         ss.iter().cloned().map(Expr::val).collect::<Vec<_>>(),
                     ),
                 };
-                let scol = Expr::col((EmbeddingMetadata::Table, col));
-                let subq = Query::select()
-                    .column(EmbeddingMetadata::Id)
-                    .from(EmbeddingMetadata::Table)
-                    .and_where(key_cond.clone())
-                    .and_where(scol.is_in(svals))
-                    .to_owned();
+                let create_subq = |col| {
+                    Query::select()
+                        .column(EmbeddingMetadata::Id)
+                        .from(EmbeddingMetadata::Table)
+                        .and_where(key_cond.clone())
+                        .and_where(Expr::col((EmbeddingMetadata::Table, col)).is_in(svals.clone()))
+                        .to_owned()
+                };
+                let other_col = match vals {
+                    MetadataSetValue::Int(_) => Some(EmbeddingMetadata::FloatValue),
+                    MetadataSetValue::Float(_) => Some(EmbeddingMetadata::IntValue),
+                    _ => None,
+                };
+                let mut subq = create_subq(col);
+                if let Some(other_col) = other_col {
+                    subq.union(sea_query::UnionType::Distinct, create_subq(other_col));
+                }
 
                 match op {
                     SetOperator::In => {
@@ -1183,8 +1160,8 @@ mod tests {
         plan::{Count, Get, ReadLevel},
         strategies::{any_collection_data_and_where_filter, TestCollectionData},
         Chunk, CollectionAndSegments, ContainsOperator, DocumentOperator, LogRecord,
-        MetadataComparison, MetadataExpression, MetadataValue, Operation, OperationRecord,
-        PrimitiveOperator, UpdateMetadataValue, Where,
+        MetadataComparison, MetadataExpression, MetadataSetValue, MetadataValue, Operation,
+        OperationRecord, PrimitiveOperator, SetOperator, UpdateMetadataValue, Where,
     };
     use proptest::prelude::*;
     use std::collections::HashMap;
@@ -3344,5 +3321,64 @@ mod tests {
             .await,
             vec!["f14".to_string(), "i1".to_string(), "i2".to_string()],
         );
+    }
+
+    #[tokio::test]
+    async fn test_float_set_filter_does_not_truncate_against_int_metadata() {
+        // Same as above for $in and $nin: a 1.4 in the list must not stand for
+        // the integer 1, and whole numbers still match across int and float.
+        let logs = [
+            ("i0", UpdateMetadataValue::Int(0)),
+            ("i1", UpdateMetadataValue::Int(1)),
+            ("i2", UpdateMetadataValue::Int(2)),
+            ("f14", UpdateMetadataValue::Float(1.4)),
+            ("f20", UpdateMetadataValue::Float(2.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(offset, (id, value))| LogRecord {
+            log_offset: offset as i64,
+            record: OperationRecord {
+                id: id.to_string(),
+                metadata: Some(HashMap::from([("n".to_string(), value)])),
+                document: None,
+                operation: Operation::Add,
+                embedding: None,
+                encoding: None,
+            },
+        })
+        .collect();
+        let (reader, cas) = setup_with_logs(logs).await;
+
+        for (vals, matching, other) in [
+            (
+                MetadataSetValue::Float(vec![1.4]),
+                vec!["f14"],
+                vec!["f20", "i0", "i1", "i2"],
+            ),
+            (
+                MetadataSetValue::Float(vec![1.4, 2.0]),
+                vec!["f14", "f20", "i2"],
+                vec!["i0", "i1"],
+            ),
+            (
+                MetadataSetValue::Int(vec![1, 2]),
+                vec!["f20", "i1", "i2"],
+                vec!["f14", "i0"],
+            ),
+        ] {
+            for (op, expected) in [(SetOperator::In, matching), (SetOperator::NotIn, other)] {
+                let where_clause = Where::Metadata(MetadataExpression {
+                    key: "n".to_string(),
+                    comparison: MetadataComparison::Set(op.clone(), vals.clone()),
+                });
+                let plan = make_get_plan(&cas, Some(where_clause));
+                let result = reader.get(plan).await.expect("get");
+                let mut ids: Vec<String> =
+                    result.result.records.iter().map(|r| r.id.clone()).collect();
+                ids.sort();
+                assert_eq!(ids, expected, "{op:?} {vals:?}");
+            }
+        }
     }
 }

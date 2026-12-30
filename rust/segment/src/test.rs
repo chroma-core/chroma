@@ -572,23 +572,17 @@ impl CheckRecord for MetadataExpression {
         match &self.comparison {
             MetadataComparison::Primitive(primitive_operator, metadata_value) => {
                 // Convert int to float to make comparisons easier
-                let metadata_value = match metadata_value {
-                    MetadataValue::Int(i) => {
-                        if matches!(stored, Some(MetadataValue::Float(_))) {
-                            MetadataValue::Float(*i as f64)
-                        } else {
-                            metadata_value.clone()
-                        }
+                let (stored, metadata_value) = match (stored, metadata_value) {
+                    (Some(MetadataValue::Int(i)), MetadataValue::Float(_)) => (
+                        Some(MetadataValue::Float(*i as f64)),
+                        metadata_value.clone(),
+                    ),
+                    (Some(MetadataValue::Float(_)), MetadataValue::Int(i)) => {
+                        (stored.cloned(), MetadataValue::Float(*i as f64))
                     }
-                    MetadataValue::Float(f) => {
-                        if matches!(stored, Some(MetadataValue::Int(_))) {
-                            MetadataValue::Int(*f as i64)
-                        } else {
-                            metadata_value.clone()
-                        }
-                    }
-                    v => v.clone(),
+                    _ => (stored.cloned(), metadata_value.clone()),
                 };
+                let stored = stored.as_ref();
 
                 let match_type = matches!(
                     (&stored, &metadata_value),
