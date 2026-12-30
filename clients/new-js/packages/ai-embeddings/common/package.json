@@ -24,6 +24,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "test": "tsup && node --test test/schema-utils.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

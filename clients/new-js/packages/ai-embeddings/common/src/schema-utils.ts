@@ -145,7 +145,7 @@ export function getSchemaVersion(schemaName: keyof typeof schemaMap): string {
  */
 export function getAvailableSchemas(): (keyof typeof schemaMap)[] {
 	return Object.keys(schemaMap).filter(
-		(name) => name !== "base_schema",
+		(name) => name !== "base-schema",
 	) as (keyof typeof schemaMap)[];
 }
 
