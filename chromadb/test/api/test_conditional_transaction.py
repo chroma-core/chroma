@@ -16,6 +16,7 @@ from chromadb.config import System
 from chromadb.errors import (
     BackoffError,
     ConditionalWriteConflictError,
+    InvalidArgumentError,
     StaleReadError,
 )
 from chromadb.types import Collection as CollectionModel
@@ -355,6 +356,30 @@ def test_http_conditional_commit_preserves_metadata_payload() -> None:
     assert payload["operations"][0]["payload"]["metadatas"] == [
         {"tag": "value", "deleted": None}
     ]
+
+
+@pytest.mark.parametrize("limit", [True, False])
+def test_http_conditional_prepare_get_rejects_bool_limit(limit: bool) -> None:
+    transaction = ConditionalHttpTransaction()
+    collection_id = uuid4()
+
+    with pytest.raises(
+        InvalidArgumentError,
+        match="transactional filter reads require a positive limit",
+    ):
+        transaction.prepare_get(
+            collection_id,
+            "tenant",
+            "database",
+            {
+                "ids": None,
+                "where": {"k": "v"},
+                "where_document": None,
+                "limit": limit,
+                "offset": None,
+                "include": ["documents"],
+            },
+        )
 
 
 @pytest.mark.skipif(

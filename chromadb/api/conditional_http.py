@@ -242,7 +242,7 @@ class ConditionalHttpTransaction:
             return
 
         limit = request_payload.get("limit")
-        if not isinstance(limit, int) or limit <= 0:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise InvalidArgumentError(
                 "transactional filter reads require a positive limit"
             )
