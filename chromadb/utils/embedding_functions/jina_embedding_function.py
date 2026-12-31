@@ -109,6 +109,21 @@ class JinaEmbeddingFunction(EmbeddingFunction[Embeddable]):
             {"Authorization": f"Bearer {self.api_key}", "Accept-Encoding": "identity"}
         )
 
+    def __del__(self) -> None:
+        """
+        Cleanup the HTTP client session when the object is destroyed.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
+    def close(self) -> None:
+        """
+        Explicitly close the HTTP client session.
+        Call this method when you're done using the embedding function.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
     def _build_payload(self, input: Embeddable, is_query: bool) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "input": [],

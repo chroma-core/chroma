@@ -57,6 +57,21 @@ class HuggingFaceEmbeddingFunction(EmbeddingFunction[Documents]):
         self._session = httpx.Client()
         self._session.headers.update({"Authorization": f"Bearer {self.api_key}"})
 
+    def __del__(self) -> None:
+        """
+        Cleanup the HTTP client session when the object is destroyed.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
+    def close(self) -> None:
+        """
+        Explicitly close the HTTP client session.
+        Call this method when you're done using the embedding function.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
     def __call__(self, input: Documents) -> Embeddings:
         """
         Get the embeddings for a list of texts.
@@ -179,6 +194,21 @@ class HuggingFaceEmbeddingServer(EmbeddingFunction[Documents]):
 
         if self.api_key is not None:
             self._session.headers.update({"Authorization": f"Bearer {self.api_key}"})
+
+    def __del__(self) -> None:
+        """
+        Cleanup the HTTP client session when the object is destroyed.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
+    def close(self) -> None:
+        """
+        Explicitly close the HTTP client session.
+        Call this method when you're done using the embedding function.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
 
     def __call__(self, input: Documents) -> Embeddings:
         """
