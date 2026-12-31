@@ -29,4 +29,4 @@ jobs:
           persist-credentials: false
 
       - name: Check Mermaid diagrams
-        uses: jasonworden/mermaid-lint-action@0b6789f8538285cad949c039ae06e4656a2dbc5e # v1.7.0
+        uses: jasonworden/mermaid-lint-action@0668986927d219bf339627d14958f7295cec4974 # v1.8.0
