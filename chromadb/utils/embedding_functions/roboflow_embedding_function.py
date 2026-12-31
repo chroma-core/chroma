@@ -82,6 +82,10 @@ class RoboflowEmbeddingFunction(EmbeddingFunction[Embeddable]):
         for item in input:
             if is_image(item):
                 image = self._PILImage.fromarray(item)
+                # JPEG cannot encode alpha, palette, 16-bit or float images, so
+                # anything other than RGB / 8-bit grayscale is converted first.
+                if image.mode not in ("RGB", "L"):
+                    image = image.convert("RGB")
 
                 buffer = BytesIO()
                 image.save(buffer, format="JPEG")
