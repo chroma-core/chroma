@@ -83,6 +83,21 @@ class ChromaCloudQwenEmbeddingFunction(EmbeddingFunction[Documents]):
             }
         )
 
+    def __del__(self) -> None:
+        """
+        Cleanup the HTTP client session when the object is destroyed.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
+    def close(self) -> None:
+        """
+        Explicitly close the HTTP client session.
+        Call this method when you're done using the embedding function.
+        """
+        if hasattr(self, "_session"):
+            self._session.close()
+
     def _parse_response(self, response: Any) -> Embeddings:
         """
         Convert the response from the Chroma Embedding API to a list of numpy arrays.
